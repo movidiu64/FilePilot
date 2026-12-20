@@ -6,7 +6,7 @@ fn dl(names: &[&str]) -> Vec<Listed> {
     names
         .iter()
         .enumerate()
-        .map(|(i, n)| Listed { path: PathBuf::from(format!("/dl/{n}")), size: 1000 + i as u64, modified: 100 + i as i64 })
+        .map(|(i, n)| Listed { path: PathBuf::from(format!("/dl/{n}")), size: 1000 + i as u64, modified: 100 + i as i64, site: None })
         .collect()
 }
 
@@ -38,6 +38,42 @@ fn the_downloads_folder_from_the_screenshot() {
     assert_eq!(g.len(), 3, "single programs are left alone: {g:#?}");
 }
 
+fn at(name: &str, modified: i64, site: Option<&str>) -> Listed {
+    Listed { path: PathBuf::from(format!("/dl/{name}")), size: 10, modified, site: site.map(str::to_string) }
+}
+
+#[test]
+fn downloads_of_the_same_name_keep_the_newest_by_date() {
+    // A name without a version: every download gets " (1)", " (2)"; the last one is newest.
+    let g = old_versions(&[
+        at("ChromeSetup.exe", 100, None),
+        at("ChromeSetup (1).exe", 300, None),
+        at("ChromeSetup (2).exe", 200, None),
+        at("OOSU10.exe", 50, None),
+        at("OOSU10 (1).exe", 500, None),
+    ]);
+    let c = find(&g, "ChromeSetup");
+    assert_eq!(c.keep.path, PathBuf::from("/dl/ChromeSetup (1).exe"));
+    assert_eq!(names(&c.copies), ["ChromeSetup (2).exe", "ChromeSetup.exe"]);
+    // "10" is part of the name, the same in every download: again by date.
+    let o = find(&g, "OOSU10");
+    assert_eq!(o.keep.path, PathBuf::from("/dl/OOSU10 (1).exe"));
+    assert_eq!(names(&o.copies), ["OOSU10.exe"]);
+}
+
+#[test]
+fn generic_names_need_the_same_site() {
+    let g = old_versions(&[at("setup.exe", 100, None), at("setup (1).exe", 200, None)]);
+    assert!(g.is_empty(), "two setup.exe of unknown origin may be different programs");
+    let g = old_versions(&[at("setup.exe", 100, Some("vendor.com")), at("setup (1).exe", 200, Some("other.org"))]);
+    assert!(g.is_empty());
+    let g = old_versions(&[at("setup.exe", 100, Some("vendor.com")), at("setup (1).exe", 200, Some("vendor.com"))]);
+    assert_eq!(names(&g[0].copies), ["setup.exe"]);
+    // A specific name from two different sites is not the same download either.
+    let g = old_versions(&[at("Installer Tool.exe", 100, Some("a.com")), at("Installer Tool (1).exe", 200, Some("b.com"))]);
+    assert!(g.is_empty());
+}
+
 #[test]
 fn architectures_are_not_versions() {
     let g = old_versions(&dl(&["7z2501-x64.exe", "7z2501-x86.exe", "app-1.2-arm64.msi", "app-1.2-x64.msi", "tool-win32-2.0.exe", "tool-win64-2.0.exe"]));
@@ -59,7 +95,7 @@ fn only_installers_and_images() {
 #[test]
 fn different_folders_and_extensions_are_different_programs() {
     let mut f = dl(&["node-v22.1.0-x64.msi", "node-v20.9.0-x64.msi", "node-v18.0.0-x64.exe"]);
-    f.push(Listed { path: PathBuf::from("/other/node-v16.0.0-x64.msi"), size: 1, modified: 1 });
+    f.push(Listed { path: PathBuf::from("/other/node-v16.0.0-x64.msi"), size: 1, modified: 1, site: None });
     let g = old_versions(&f);
     assert_eq!(g.len(), 1);
     assert_eq!(g[0].name, "node");

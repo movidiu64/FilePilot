@@ -264,27 +264,34 @@ pub async fn unsorted(fallback: String, limit: Option<usize>, files: State<'_, D
 /// Older versions of the same installer among the waiting files (all of them, not only the
 /// listed ones). Copies of the newest version count only if their content is the same.
 fn version_groups(fs: &SysFs, found: &[(PathBuf, u64, i64)]) -> Value {
-    let listed: Vec<Listed> = found.iter().map(|(p, size, modified)| Listed { path: p.clone(), size: *size, modified: *modified }).collect();
+    let listed: Vec<Listed> = found
+        .iter()
+        .filter(|(p, ..)| {
+            let ext = p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+            org_engine::versions::VERSIONED_EXTENSIONS.contains(&ext.as_str())
+        })
+        .map(|(p, size, modified)| Listed {
+            path: p.clone(),
+            size: *size,
+            modified: *modified,
+            site: fs.source_url(p).and_then(|u| u.lines().find_map(org_fs::site_of)),
+        })
+        .collect();
     let file = |v: &Versioned, copy: bool| {
         obj(vec![
             ("path", s(&v.path.to_string_lossy())),
             ("name", s(&v.path.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default())),
             ("version", s(&v.version)),
             ("size", int(v.size)),
+            ("modified", int(v.modified)),
+            // An identical copy (otherwise an older download of the same name, by date).
             ("copy", Value::Bool(copy)),
         ])
     };
     let mut out = Vec::new();
     for g in old_versions(&listed) {
-        let copies: Vec<&Versioned> = g
-            .copies
-            .iter()
-            .filter(|c| c.size == g.keep.size && fs.same_content(&g.keep.path, &c.path).unwrap_or(false))
-            .collect();
-        if g.old.is_empty() && copies.is_empty() {
-            continue;
-        }
-        let remove: Vec<Value> = copies.iter().map(|c| file(c, true)).chain(g.old.iter().map(|o| file(o, false))).collect();
+        let same = |c: &Versioned| c.size == g.keep.size && fs.same_content(&g.keep.path, &c.path).unwrap_or(false);
+        let remove: Vec<Value> = g.copies.iter().map(|c| file(c, same(c))).chain(g.old.iter().map(|o| file(o, false))).collect();
         out.push(obj(vec![("name", s(&g.name)), ("keep", file(&g.keep, false)), ("old", Value::Arr(remove))]));
     }
     Value::Arr(out)

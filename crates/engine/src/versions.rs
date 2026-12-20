@@ -95,18 +95,24 @@ fn nums(toks: &[Tok]) -> Vec<(u64, std::ops::Range<usize>)> {
         .collect()
 }
 
-/// A file as listed: path, size, modified time.
+/// A file as listed: path, size, modified time, and the site it was downloaded from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
     pub path: PathBuf,
     pub size: u64,
     pub modified: i64,
+    pub site: Option<String>,
 }
+
+/// Names that many different programs use: copies of them are only the same program when
+/// they came from the same site.
+const GENERIC: &[&str] = &["setup", "install", "installer", "download", "update", "app", "program"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Versioned {
     pub path: PathBuf,
     pub size: u64,
+    pub modified: i64,
     /// The version as written in the name (`3.14`, `1900`).
     pub version: String,
 }
@@ -119,8 +125,9 @@ pub struct VersionGroup {
     pub keep: Versioned,
     /// Older versions, the newest first.
     pub old: Vec<Versioned>,
-    /// Same version as the one kept (`… (1).exe`): only duplicates if their content is the
-    /// same, which the caller checks.
+    /// Earlier downloads of the same name and version (`ChromeSetup (1).exe`,
+    /// `rufus-3.17 (2).exe`), older by date: a name without a version number is downloaded
+    /// again under the same name, with ` (1)`, ` (2)` added. The newest file is the one kept.
     pub copies: Vec<Versioned>,
 }
 
@@ -158,8 +165,8 @@ pub fn old_versions(files: &[Listed]) -> Vec<VersionGroup> {
         let Some(toks) = tokens(&base) else { continue };
         let nums = nums(&toks);
         let tpl = template(&toks);
-        // A name needs letters besides its numbers, and at least one number.
-        if nums.is_empty() || !tpl.chars().any(char::is_alphabetic) {
+        // A name needs letters besides its numbers.
+        if !tpl.chars().any(char::is_alphabetic) {
             continue;
         }
         let dir = f.path.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -191,16 +198,25 @@ pub fn old_versions(files: &[Listed]) -> Vec<VersionGroup> {
             let name = kept.stem[..a].trim_end_matches(['-', '_', ' ', '.', 'v', 'V']).to_string();
             if name.is_empty() { kept.stem.clone() } else { name }
         };
-        let v = |x: &Item| Versioned { path: x.f.path.clone(), size: x.f.size, version: ver(x) };
+        let v = |x: &Item| Versioned { path: x.f.path.clone(), size: x.f.size, modified: x.f.modified, version: ver(x) };
+        // Another download of the same name: the same program if it came from the same site,
+        // or, when a site is unknown, if the name is not one many programs use.
+        let generic = GENERIC.contains(&kept.stem.to_lowercase().trim());
+        let same_source = |x: &Item| match (&kept.f.site, &x.f.site) {
+            (Some(a), Some(b)) => a == b,
+            _ => !generic,
+        };
         let mut g = VersionGroup { name: display, keep: v(kept), old: Vec::new(), copies: Vec::new() };
         for x in &items[1..] {
-            if key(x) == top {
-                g.copies.push(v(x));
-            } else {
+            if key(x) != top {
                 g.old.push(v(x));
+            } else if same_source(x) {
+                g.copies.push(v(x));
             }
         }
-        out.push(g);
+        if !g.old.is_empty() || !g.copies.is_empty() {
+            out.push(g);
+        }
     }
     out.sort_by_key(|a| a.name.to_lowercase());
     out

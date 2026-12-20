@@ -3199,15 +3199,18 @@ async function keepOld(g) {
 function oldVersionsCard(groups) {
   const n = groups.reduce((a, g) => a + g.old.length, 0);
   const bytes = groups.reduce((a, g) => a + g.old.reduce((b, f) => b + f.size, 0), 0);
-  const ver = (f) => (f.copy ? t('oldCopy') : f.version || f.name);
+  const day = (ts) => fmtDate(ts, 'ZZ.LL.AAAA');
+  // Same name and version: an identical copy, or an earlier download (by its date).
+  const ver = (f, g) => (f.copy ? t('oldCopy') : f.version === g.keep.version ? t('oldFrom', { d: day(f.modified) }) : f.version || f.name);
   return h('section', { class: 'card old-card' },
     h('div', { class: 'ch' }, h('span', {}, t('oldTitle', { files: nFiles(n), size: fmtBytes(bytes) })),
       h('button', { type: 'button', class: 'btn small primary', onclick: () => trashOld(groups) }, icon('trash'), t('oldTrashAll'))),
     groups.map((g) => h('div', { class: 'old-row' },
       h('div', { class: 'pmain' },
-        h('span', { class: 'ell' }, h('strong', {}, g.name), ' · ', t('oldKeep', { v: g.keep.version || g.keep.name })),
+        h('span', { class: 'ell', title: g.keep.path }, h('strong', {}, g.name), ' · ',
+          g.keep.version ? t('oldKeep', { v: g.keep.version }) : t('oldKeepDate', { name: g.keep.name, d: day(g.keep.modified) })),
         h('span', { class: 'muted small ell', title: g.old.map((f) => f.path).join('\n') },
-          t('oldList', { list: g.old.map(ver).join(', '), size: fmtBytes(g.old.reduce((b, f) => b + f.size, 0)) }))),
+          t('oldList', { list: g.old.map((f) => ver(f, g)).join(', '), size: fmtBytes(g.old.reduce((b, f) => b + f.size, 0)) }))),
       h('div', { class: 'row' },
         h('button', { type: 'button', class: 'btn small', onclick: () => trashOld([g]) }, t('oldTrash')),
         h('button', { type: 'button', class: 'btn small', title: t('oldKeepAllHelp'), onclick: () => keepOld(g) }, t('oldKeepAll'))))));
