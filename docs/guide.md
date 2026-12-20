@@ -64,6 +64,7 @@ The first condition is **All of the following** (*and*), **Any of the following*
 | File path | the full path | `c:\docs\letter.docx` |
 | Folder path | the folder that holds the file | `c:\docs` |
 | File content | the text inside the file | see below |
+| Downloaded from | the address the file was downloaded from and the page it came from, as Windows records them | contains `enel.ro` |
 | File size | larger than / smaller than, in B, KB, MB, GB (1 KB = 1024 B) | |
 | Date created, date modified | before / after a date, older than N days, within the last N days | |
 | Duplicate | the file has an older identical copy | see [Duplicates](#duplicates) |
@@ -74,6 +75,8 @@ Text conditions offer *is*, *is not*, *contains*, *does not contain*, *starts wi
 To skip a subfolder while watching with subfolders, add *folder path does not contain "temp"* (skips the folder and everything below it) or *folder path is not "c:\docs\temp"* (skips that exact folder only).
 
 **File content** reads plain text (UTF-8, UTF-16, Windows-1250), DOCX, XLSX, ODT and PDF. A scanned PDF has text only after it was run through OCR. Documents over 64 MB, encrypted PDFs and binary files (images, archives) have no content. Content conditions are checked last, after the cheap ones, and the text is read once per file for all rules. The result of each content condition is remembered for each version of a file, so unchanged documents are not read again after a restart or a rule change.
+
+**Downloaded from** reads the record Windows keeps next to every downloaded file (the `Zone.Identifier` stream): the download address and, when the browser gives it, the page the link was on, in lowercase. Write the site name (`contains enel.ro`) rather than a full address, which often points to a download server. Files that were not downloaded have no address; a file copied to a FAT32 drive loses it, and files extracted from an archive often have none. Variables cannot look in it.
 
 Conditions with *older than N days* are re-checked hourly, so files that grow old enough are picked up without being changed.
 
@@ -168,6 +171,14 @@ Pattern signs (the editor has a button for each and says the pattern in words, e
 If a variable finds nothing and has no fallback value, the actions that use it do not run for that file: the file stays where it is, and the journal records the step as failed with the reason (*the variable “Due” found no value in this file*). Such a file is not tried again until it changes. To leave these files alone quietly, put the condition *Variable … finds a value* in the rule. For variables that search the file's text, the text is read once per file for all rules, and the result of a **Variable** condition is remembered for each version of the file, like content conditions. Variables can be imported, exported and edited as JSON.
 
 Example: invoices filed by supplier and month. *Supplier* is a word-from-a-list variable (`Enel`, `Digi`, `E.ON`, default `Other`) and *Due* a date variable with format `YYYY-MM` and `Due date:` written right before it; the rule's condition is *Variable Due finds a value* and its action *Move to* `D:\Invoices\{var:Supplier}\{var:Due}`.
+
+## To sort
+
+The **To sort** page lists the files no rule took from your sorting folders (**Downloads** until you choose others with **Folders…**; only the files directly in them, a minute after they last changed). For each file FilePilot suggests up to three folders, learned from the files you sorted here before, and says why: *6 of 6 files from enel.ro went here*. A click on a suggestion moves the file; **Other folder…** offers the folders learned so far or a folder picker; **×** leaves the file where it is (it shows again only if it changes). Nothing moves without your click.
+
+Every move is in the journal (as *To sort (manual)*) and can be restored; a restored move is forgotten by the suggestions. What a file is judged by: its extension, the words in its name, the site it was downloaded from (see **Downloaded from** above), the first words of its text and its size class. The site counts most. A file that looks like everything you sorted rather than like one folder gets no suggestion. Everything is computed on your computer, in `learn.json`; nothing is sent anywhere. **Forget what it learned** starts over.
+
+When your choices agree, for example the last 6 files from enel.ro all went to `Facturi\Enel` (at least 4 files, and 9 of 10 with that clue going to the same folder), FilePilot proposes a rule: **Create the rule** opens it in the editor (not saved yet: check the preview, turn on simulation if you like, then save), **No, thanks** never proposes it again. The Home page shows the first three files to sort and the proposed rule.
 
 ## Search
 
@@ -275,6 +286,7 @@ All in `%APPDATA%\FilePilot` (override with the `FILEPILOT_DATA` environment var
 | `organizator.db` | SQLite in WAL mode: journal, processed-file state, pending confirmations, fingerprint catalog and content results (the name dates from before the rename) |
 | `settings.json` | preferences shared by the window and the daemon |
 | `update.json` | what the last check for updates found |
+| `learn.json` | what the **To sort** page learned: the files you sorted there (features and folder), proposed rules you turned down, files you left in place |
 | `daemon-status.json` | daemon status for the window and the tray: rules, unavailable folders, pause, today's counts, last error, scan progress |
 | `daemon.lock` | ensures a single daemon |
 | `pause` | the Unix time until which nothing is processed; `0` means until resumed; absent means active |
@@ -321,6 +333,7 @@ Configuration: `crates/app/tauri.bundle.json` (merged over `tauri.conf.json` onl
 | `org-paths` | data folder, instance lock | — |
 | `org-store` | SQLite storage (schema 5, migrated automatically) | rusqlite |
 | `org-sysfs` | the real Recycle Bin | trash |
+| `org-learn` | the **To sort** suggestions: file features, a small naive Bayes model, proposed rules | — |
 | `org-update` | updates from GitHub releases: the latest version, download, SHA-256 and signature checks | minisign-verify |
 | `org-daemon` | `filepilot.exe`: background process, tray icon | notify, chrono, tray-icon, windows-sys |
 | `org-app` | `filepilot-ui.exe`: the window (plain HTML/CSS/JS in `crates/app/ui`) | tauri 2 and plugins |

@@ -28,6 +28,10 @@ const S = {
   // Confirmările cerute de „Cere confirmare”.
   // Confirmările: totalul, toate id-urile, pagina afișată.
   pend: { total: 0, ids: [], items: [], offset: 0, page: 0, sort: { key: 'ts', desc: false } },
+  // "To sort": the full list (page), the first three (Home), files being moved.
+  sort: { data: null, loading: false, error: null },
+  homeSort: null,
+  sortBusy: new Set(),
   // Regulile ascunse: există parolă, e deblocat, câte sunt.
   gate: { password: false, unlocked: true, hidden: 0 },
   // Filtrele jurnalului; `limit` crește cu „Arată mai multe” și rămâne la reîmprospătare.
@@ -928,7 +932,7 @@ function syncDictJson() {
 
 function dictShapeError(d) {
   if (!d || typeof d !== 'object' || Array.isArray(d)) return t('dictJsonShape');
-  if (!TEXT_FIELDS.includes(d.field)) return t('dictJsonField', { list: TEXT_FIELDS.join(', ') });
+  if (!VAR_FIELDS.includes(d.field)) return t('dictJsonField', { list: VAR_FIELDS.join(', ') });
   if (!Array.isArray(d.entries) || !d.entries.every((e) => Array.isArray(e) && e.length === 2 && e.every((x) => typeof x === 'string'))) return t('dictJsonEntries');
   if (!(d.default === null || d.default === undefined || typeof d.default === 'string')) return t('dictJsonDefault');
   if (d.extract !== undefined && d.extract !== null
@@ -1116,8 +1120,12 @@ function tplInput(value, onchange, label, multiline, browse) {
 }
 
 // ---------- condiții ----------
-const TEXT_FIELDS = ['name', 'extension', 'path', 'folder', 'content'];
-const FIELD_LABEL = { name: 'fieldName', extension: 'fieldExtension', path: 'fieldPath', folder: 'fieldFolder', content: 'fieldContent',
+const TEXT_FIELDS = ['name', 'extension', 'path', 'folder', 'content', 'source'];
+/// Where a variable can look (not in the download address).
+const VAR_FIELDS = TEXT_FIELDS.filter((k) => k !== 'source');
+/// Fields searched for pieces of text rather than matched whole.
+const LOOSE_FIELDS = ['content', 'source'];
+const FIELD_LABEL = { name: 'fieldName', extension: 'fieldExtension', path: 'fieldPath', folder: 'fieldFolder', content: 'fieldContent', source: 'fieldSource',
   size: 'fieldSize', created: 'fieldCreated', modified: 'fieldModified', duplicate: 'fieldDuplicate', var: 'fieldVar' };
 const TEXT_OPS = [['is', 'opIs'], ['is_not', 'opIsNot'], ['contains', 'opContains'], ['does_not_contain', 'opDoesNotContain'],
   ['is_nothing', 'opIsNothing'], ['starts_with', 'opStartsWith'], ['ends_with', 'opEndsWith']];
@@ -1130,7 +1138,7 @@ function leafField(n) {
 function changeLeafField(node, field) {
   const keep = TEXT_FIELDS.includes(field) && node.type === 'text';
   for (const k of Object.keys(node)) delete node[k];
-  if (TEXT_FIELDS.includes(field)) Object.assign(node, keep ? {} : {}, { type: 'text', field, op: field === 'content' ? 'contains' : 'is', value: '' });
+  if (TEXT_FIELDS.includes(field)) Object.assign(node, keep ? {} : {}, { type: 'text', field, op: LOOSE_FIELDS.includes(field) ? 'contains' : 'is', value: '' });
   else if (field === 'size') Object.assign(node, { type: 'size', op: 'larger', bytes: 1024 * 1024 });
   else if (field === 'duplicate') Object.assign(node, { type: 'duplicate', is: true });
   else if (field === 'var') Object.assign(node, { type: 'var', name: Object.keys(S.doc.dictionaries)[0] || '', found: true });
@@ -1142,7 +1150,7 @@ function renderLeaf(node, parent, index) {
   const fieldSel = select(Object.keys(FIELD_LABEL).map((k) => [k, t(FIELD_LABEL[k])]), f, (v) => {
     if (TEXT_FIELDS.includes(v) && node.type === 'text') {
       // În conținut se caută bucăți de text, nu potriviri exacte.
-      if (v === 'content' && node.field !== 'content' && (node.op === 'is' || node.op === 'is_not')) node.op = node.op === 'is' ? 'contains' : 'does_not_contain';
+      if (LOOSE_FIELDS.includes(v) && !LOOSE_FIELDS.includes(node.field) && (node.op === 'is' || node.op === 'is_not')) node.op = node.op === 'is' ? 'contains' : 'does_not_contain';
       node.field = v;
     } else changeLeafField(node, v);
     markDirty(); render();
@@ -1198,6 +1206,7 @@ function renderLeaf(node, parent, index) {
     }
   }
   if (node.type === 'text' && node.field === 'content') kids.push(info(t('fieldContent'), t('contentHelp')));
+  if (node.type === 'text' && node.field === 'source') kids.push(info(t('fieldSource'), t('sourceHelp')));
   if (node.type === 'duplicate') kids.push(info(t('fieldDuplicate'), t('dupHelp')));
   if (node.type === 'var') kids.push(info(t('fieldVar'), t('varCondHelp')));
   kids.push(iconBtn('x', t('removeCondition'), () => { parent.items.splice(index, 1); markDirty(); render(); }));
@@ -2472,6 +2481,7 @@ function renderHomeTab() {
     looksNew() ? welcomeCard() : null,
     h('div', { id: 'home-checks' }),
     h('div', { id: 'pending-box' }),
+    h('div', { id: 'home-sort' }),
     h('div', { class: 'home-grid' },
       h('div', { class: 'col' },
         h('section', { class: 'card' },
@@ -2996,6 +3006,274 @@ function renderSearchTab() {
   return h('div', { class: 'page search-page' }, head, h('section', { id: 'search-results', class: 'card' }));
 }
 
+// ---------- fila De sortat ----------
+/// The last two parts of a folder: `D:\Acte\Facturi\Enel` → `Facturi\Enel`.
+function shortDir(p) {
+  const parts = String(p || '').split(/[\\/]/).filter(Boolean);
+  return parts.slice(-2).join('\\') || String(p || '');
+}
+
+/// "from enel.ro", "with „factură” in the name", "with the extension .pdf".
+function clueText(kind, value) {
+  if (kind === 'site') return t('clueSite', { v: value });
+  if (kind === 'name') return t('clueName', { v: quote(value) });
+  if (kind === 'ext') return t('clueExt', { v: value });
+  return t('clueText', { v: quote(value) });
+}
+
+/// Why a folder is suggested: "6 of 6 files from enel.ro went here".
+function whyText(w) {
+  return t('sortWhy', { k: w.k, files: nFiles(w.m), clue: clueText(w.kind, w.value) });
+}
+
+const sortTokens = { page: 0, home: 0 };
+let homeSortAt = 0;
+
+/// The files waiting in the sorting folders. `where`: 'page' (all) or 'home' (three).
+async function loadSort(where = 'page') {
+  const token = ++sortTokens[where];
+  if (where === 'page') { S.sort.loading = true; fillSort(); } else homeSortAt = Date.now();
+  let data = null, error = null;
+  try { data = await jsonCmd('unsorted', { fallback: await downloadsDir(), limit: where === 'home' ? 3 : null }); } catch (e) { error = String(e); }
+  if (token !== sortTokens[where]) return;
+  if (data) S.sortTotal = data.total;
+  if (where === 'home') { S.homeSort = data || S.homeSort; fillHomeSort(); }
+  else { S.sort.loading = false; S.sort.data = data; S.sort.error = error; fillSort(); }
+  fillSortBadge();
+}
+
+function fillSortBadge() {
+  const b = document.getElementById('sort-badge');
+  if (!b) return;
+  const n = S.sortTotal || 0;
+  b.textContent = n ? (n > 99 ? '99+' : String(n)) : '';
+  b.hidden = !n;
+}
+
+/// Moves the file and refreshes what is shown (the suggestions learn from every move).
+async function sortTo(f, dest) {
+  if (S.sortBusy.has(f.path)) return;
+  S.sortBusy.add(f.path);
+  refillSort();
+  try {
+    await jsonCmd('sort_file', { path: f.path, dest });
+    toast(t('sortedTo', { name: f.name, dir: shortDir(dest) }));
+    dropSorted(f.path);
+  } catch (e) {
+    const m = String(e);
+    toast(m === 'gone' ? t('sortGone') : m === 'same_folder' ? t('sortSame') : t('sortFailed', { msg: m }), true);
+    if (m === 'gone') dropSorted(f.path);
+  } finally {
+    S.sortBusy.delete(f.path);
+  }
+  refillSort();
+  if (S.tab === 'sort') loadSort('page');
+  if (S.tab === 'home') loadSort('home');
+}
+
+function dropSorted(path) {
+  for (const d of [S.sort.data, S.homeSort]) {
+    if (!d) continue;
+    const before = d.files.length;
+    d.files = d.files.filter((x) => x.path !== path);
+    if (d.files.length < before) d.total = Math.max(0, d.total - 1);
+  }
+  if (S.sort.data) S.sortTotal = S.sort.data.total;
+  fillSortBadge();
+}
+
+function refillSort() {
+  if (S.tab === 'sort') fillSort();
+  if (S.tab === 'home') fillHomeSort();
+}
+
+async function leaveHere(f) {
+  try {
+    await invoke('ignore_file', { path: f.path });
+    dropSorted(f.path);
+    refillSort();
+    toast(t('sortLeft', { name: f.name }));
+  } catch (e) { toast(String(e) === 'gone' ? t('sortGone') : String(e), true); }
+}
+
+async function pickDest(f) {
+  let p = null;
+  try { p = await TAURI.dialog.open({ directory: true, multiple: false, title: t('sortPickDest', { name: f.name }) }); } catch (_) { /* fără dialog */ }
+  if (typeof p === 'string' && p) sortTo(f, p);
+}
+
+/// "Other folder…": the folders learned so far, then a folder picker.
+function otherFolder(ev, f, known) {
+  const shown = new Set(f.suggest.map((x) => x.dest.toLowerCase()));
+  const items = (known || []).filter((d) => !shown.has(d.toLowerCase()) && d.toLowerCase() !== String(f.dir).toLowerCase())
+    .map((d) => ({ label: shortDir(d), run: () => sortTo(f, d) }));
+  contextMenu(ev, [...items, items.length ? '-' : null, { label: t('sortBrowse'), run: () => pickDest(f) }]);
+}
+
+function sortMenu(ev, f) {
+  contextMenu(ev, [
+    { label: t('ctxOpen'), run: () => openFile(f.path) },
+    { label: t('ctxReveal'), run: () => reveal(f.path) },
+    { label: t('ctxCopyPath'), run: () => copyPath(f.path) },
+    '-',
+    { label: t('sortLeave'), run: () => leaveHere(f) },
+  ]);
+}
+
+function sortRow(f, known) {
+  const busy = S.sortBusy.has(f.path);
+  const best = f.suggest[0];
+  const meta = [fmtBytes(f.size), relTime(f.modified), f.site ? t('sortFrom', { site: f.site }) : null].filter(Boolean).join(' · ');
+  return h('div', { class: 'sort-row' + (busy ? ' busy' : ''), oncontextmenu: (ev) => sortMenu(ev, f), ondblclick: () => openFile(f.path) },
+    h('div', { class: 'pmain' },
+      h('span', { class: 'ell sname', title: f.path }, f.name),
+      h('span', { class: 'muted small ell' }, meta),
+      best && best.why ? h('span', { class: 'small ell why' }, whyText(best.why)) : null),
+    h('div', { class: 'row wrap sugg-box' },
+      f.suggest.map((x, i) => h('button', { type: 'button', class: 'btn small sugg' + (i === 0 ? ' primary' : ''), disabled: busy,
+        title: t('sortMoveTo', { path: x.dest }), onclick: () => sortTo(f, x.dest) },
+        icon('folder'), h('span', { class: 'ell' }, shortDir(x.dest)), h('span', { class: 'pct' }, x.percent + '%'))),
+      h('button', { type: 'button', class: 'btn small', disabled: busy, onclick: (ev) => otherFolder(ev, f, known) },
+        f.suggest.length ? t('sortOther') : t('sortChoose')),
+      iconBtn('x', t('sortLeave'), () => leaveHere(f), busy)));
+}
+
+/// A rule from the user's own choices, ready in the editor (not saved yet).
+async function ruleFromHint(hint) {
+  const cond = hint.kind === 'site' ? { type: 'text', field: 'source', op: 'contains', value: hint.value }
+    : hint.kind === 'ext' ? { type: 'text', field: 'extension', op: 'is', value: hint.value }
+      : { type: 'text', field: 'name', op: 'contains', value: hint.value };
+  const r = { name: uniqueRuleName(t('hintRuleName', { clue: hint.kind === 'ext' ? '.' + hint.value : hint.value, dest: lastSeg(hint.dest) })),
+    enabled: true, hidden: false, continue_after_move: false, simulate: false,
+    folders: hint.folders.map((p) => ({ path: p, recursive: false })),
+    condition: { type: 'all', items: [cond] },
+    actions: [{ type: 'move', dest: hint.dest, conflict: 'rename', keep_structure: false, remove_empty: false }] };
+  invoke('dismiss_hint', { token: hint.token, dest: hint.dest }).catch(() => {});
+  if (S.sort.data) S.sort.data.hint = null;
+  if (S.homeSort) S.homeSort.hint = null;
+  r.enabled = !firstError(r);
+  S.doc.rules.push(r);
+  S.sel = S.doc.rules.length - 1;
+  S.pv.data = null;
+  markDirty();
+  setTab('rules');
+  toast(t('hintMade'));
+}
+
+async function dismissHint(hint) {
+  try { await invoke('dismiss_hint', { token: hint.token, dest: hint.dest }); } catch (e) { toast(String(e), true); return; }
+  if (S.sort.data) S.sort.data.hint = null;
+  if (S.homeSort) S.homeSort.hint = null;
+  refillSort();
+}
+
+function hintCard(hint) {
+  return h('section', { class: 'card hint-card' },
+    h('div', { class: 'cbody' },
+      h('strong', {}, t('hintTitle')),
+      h('p', {}, t('hintBody', { k: hint.k, files: nFiles(hint.m), clue: clueText(hint.kind, hint.value), dest: quote(shortDir(hint.dest)) })),
+      h('div', { class: 'row wrap' },
+        h('button', { type: 'button', class: 'btn primary', onclick: () => ruleFromHint(hint) }, t('hintCreate')),
+        h('button', { type: 'button', class: 'btn', onclick: () => dismissHint(hint) }, t('hintNo')))));
+}
+
+/// The sorting folders: Downloads until the user chooses others.
+async function editSortFolders() {
+  const cur = ((S.sort.data && S.sort.data.folders) || []).slice();
+  const root = document.getElementById('modal-root');
+  const done = async (save) => {
+    root.replaceChildren();
+    window.removeEventListener('keydown', onKey, true);
+    if (!save) return;
+    try { await invoke('set_sort_folders', { paths: cur }); } catch (e) { toast(String(e), true); return; }
+    loadSort('page');
+  };
+  const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); done(false); } };
+  window.addEventListener('keydown', onKey, true);
+  const draw = () => fill(root, h('div', { class: 'overlay', onclick: (e) => { if (e.target === e.currentTarget) done(false); } },
+    h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('sortFoldersTitle') },
+      h('h2', {}, t('sortFoldersTitle')),
+      h('p', { class: 'hint' }, t('sortFoldersHelp')),
+      cur.length ? h('div', { class: 'col sort-folders' }, cur.map((p, i) => h('div', { class: 'row' },
+        h('span', { class: 'mono ell grow', title: p }, p),
+        iconBtn('x', t('removeFolder'), () => { cur.splice(i, 1); draw(); }))))
+        : h('p', { class: 'muted' }, t('sortNoFolders')),
+      h('div', { class: 'row between' },
+        h('button', { type: 'button', class: 'btn', onclick: async () => {
+          let p = null;
+          try { p = await TAURI.dialog.open({ directory: true, multiple: false, title: t('pickFolder') }); } catch (_) { /* fără dialog */ }
+          if (typeof p === 'string' && p && !cur.some((x) => x.toLowerCase() === p.toLowerCase())) { cur.push(p); draw(); }
+        } }, icon('plus'), t('addFolder')),
+        h('div', { class: 'row' },
+          h('button', { type: 'button', class: 'btn', onclick: () => done(false) }, t('cancel')),
+          h('button', { id: 'sort-folders-save', type: 'button', class: 'btn primary', onclick: () => done(true) }, t('save')))))));
+  draw();
+}
+
+async function forgetLearning() {
+  if (!await confirmModal(t('sortForgetAsk'), t('sortForget'))) return;
+  try { await invoke('forget_learning'); } catch (e) { toast(String(e), true); return; }
+  toast(t('sortForgotten'));
+  loadSort('page');
+}
+
+function fillSort() {
+  const box = document.getElementById('sort-body');
+  if (!box) return;
+  const { data, loading, error } = S.sort;
+  box.classList.toggle('stale', loading && !!data);
+  const head = document.getElementById('sort-head');
+  if (head) fill(head, sortHeadBody(data));
+  if (error) { fill(box, h('section', { class: 'card' }, h('p', { class: 'warn pad' }, t('previewError', { msg: error })))); return; }
+  if (!data) { fill(box, h('section', { class: 'card' }, h('p', { class: 'muted pad' }, t('loadingHome')))); return; }
+  const rows = data.files.map((f) => sortRow(f, data.known));
+  const empty = !data.folders.length ? t('sortNoFolders') : t('sortEmpty');
+  fill(box,
+    data.hint ? hintCard(data.hint) : null,
+    h('section', { class: 'card sort-card' },
+      data.missing.length ? h('p', { class: 'warn pad' }, t('homeUnavailable', { list: data.missing.join(', ') })) : null,
+      !data.learned && rows.length ? h('p', { class: 'muted pad sort-intro' }, t('sortFirstTime')) : null,
+      rows.length ? h('div', { class: 'sort-list' }, rows,
+        data.total > data.files.length ? h('p', { class: 'muted small pad' }, t('searchTop', { n: fmtN(data.files.length), total: fmtN(data.total) })) : null)
+        : h('p', { class: 'muted pad' }, empty)));
+}
+
+function sortHeadBody(data) {
+  const folders = (data && data.folders) || [];
+  const learned = data ? data.learned : 0;
+  return [
+    h('div', { class: 'row wrap sort-where' },
+      h('span', { class: 'muted' }, t('sortWhere')),
+      folders.map((p) => placeLink(p, lastSeg(p) || p, 'small', p)),
+      h('button', { type: 'button', class: 'btn small', onclick: editSortFolders }, t('sortFolders')),
+      h('span', { class: 'grow' }),
+      h('button', { type: 'button', class: 'btn small', onclick: () => loadSort('page') }, t('searchRefresh'))),
+    h('p', { class: 'hint' }, learned ? t('sortLearned', { files: nFiles(learned) }) : t('sortHelp'),
+      learned ? h('button', { type: 'button', class: 'btn small link-btn', onclick: forgetLearning }, t('sortForget')) : null),
+  ];
+}
+
+function renderSortTab() {
+  return h('div', { class: 'page sort-page' },
+    h('section', { class: 'card' }, h('div', { id: 'sort-head', class: 'cbody' }, sortHeadBody(S.sort.data))),
+    h('div', { id: 'sort-body', class: 'col sort-body' }));
+}
+
+/// Home: the first three files to sort, when there are any.
+function fillHomeSort() {
+  const box = document.getElementById('home-sort');
+  if (!box) return;
+  const d = S.homeSort;
+  if (!d || !d.files.length) { fill(box); return; }
+  fill(box, h('section', { class: 'card' },
+    h('div', { class: 'ch' }, h('span', {}, t('sortHomeTitle', { files: nFiles(d.total) })),
+      h('button', { type: 'button', class: 'btn small', onclick: () => setTab('sort') }, t('sortSeeAll'))),
+    d.hint ? h('div', { class: 'hint-line' }, h('span', {}, t('hintShort', { clue: clueText(d.hint.kind, d.hint.value), dest: quote(shortDir(d.hint.dest)) })),
+      h('button', { type: 'button', class: 'btn small primary', onclick: () => ruleFromHint(d.hint) }, t('hintCreate')),
+      h('button', { type: 'button', class: 'btn small', onclick: () => dismissHint(d.hint) }, t('hintNo'))) : null,
+    h('div', { class: 'sort-list' }, d.files.map((f) => sortRow(f, d.known)))));
+}
+
 // ---------- fila Variabile ----------
 function renderVarsTab() {
   const names = Object.keys(S.doc.dictionaries);
@@ -3027,7 +3305,7 @@ function renderVarsTab() {
     h('div', { class: 'cbody var-steps' },
       varStep(1, t('varStepWhat'), renderVarWhat(d)),
       varStep(2, t('varStepWhere'),
-        select(TEXT_FIELDS.map((k) => [k, t(FIELD_LABEL[k])]), d.field, (v) => { d.field = v; markDirty(); render(); }, t('dictField')),
+        select(VAR_FIELDS.map((k) => [k, t(FIELD_LABEL[k])]), d.field, (v) => { d.field = v; markDirty(); render(); }, t('dictField')),
         h('p', { class: 'hint' }, t(d.field === 'content' ? 'varWhereContent' : 'varWhereName'))),
       d.extract ? varStep(3, t('varStepWhich'), renderVarWhich(d)) : null,
       varStep(d.extract ? 4 : 3, t('varStepNone'),
@@ -3694,7 +3972,8 @@ function setTab(tab) {
   render();
   if (tab === 'journal') { loadJournal(); loadPending(); }
   if (tab === 'rules') runPreview();
-  if (tab === 'home') { loadHome(); loadPending(); }
+  if (tab === 'home') { loadHome(); loadPending(); loadSort('home'); }
+  if (tab === 'sort') loadSort('page');
   if (tab === 'search') { runSearch(); const el = document.getElementById('search-q'); if (el) el.focus(); }
 }
 
@@ -3713,15 +3992,16 @@ function render() {
     ? SCROLLERS.map((sel) => { const el = document.querySelector(sel); return [sel, el ? el.scrollTop : 0]; })
     : [];
   lastView = view;
-  const tabs = [['home', 'tabHome'], ['rules', 'tabRules'], ['journal', 'tabJournal'], ['search', 'tabSearch'], ['dups', 'tabDups'], ['vars', 'tabVars'], ['settings', 'tabSettings']];
-  const content = S.tab === 'home' ? renderHomeTab() : S.tab === 'rules' ? renderRulesTab() : S.tab === 'journal' ? renderJournalTab()
+  const tabs = [['home', 'tabHome'], ['sort', 'tabSort'], ['rules', 'tabRules'], ['journal', 'tabJournal'], ['search', 'tabSearch'], ['dups', 'tabDups'], ['vars', 'tabVars'], ['settings', 'tabSettings']];
+  const content = S.tab === 'home' ? renderHomeTab() : S.tab === 'sort' ? renderSortTab() : S.tab === 'rules' ? renderRulesTab() : S.tab === 'journal' ? renderJournalTab()
     : S.tab === 'search' ? renderSearchTab() : S.tab === 'dups' ? renderDupsTab() : S.tab === 'vars' ? renderVarsTab() : renderSettingsTab();
   fill(document.getElementById('app'),
     h('header', { class: 'topbar', 'data-tauri-drag-region': true },
       h('div', { class: 'brand', 'data-tauri-drag-region': true }, 'FilePilot'),
       h('nav', { class: 'tabs', 'aria-label': 'Secțiuni' }, tabs.map(([k, label]) =>
         h('button', { type: 'button', class: S.tab === k ? 'tab on' : 'tab', onclick: () => setTab(k) }, t(label),
-          k === 'home' ? h('span', { id: 'pending-badge', class: 'badge', title: t('pendingBadge'), hidden: true }) : null))),
+          k === 'home' ? h('span', { id: 'pending-badge', class: 'badge', title: t('pendingBadge'), hidden: true }) : null,
+          k === 'sort' ? h('span', { id: 'sort-badge', class: 'badge soft', title: t('sortBadge'), hidden: true }) : null))),
       h('div', { class: 'grow', 'data-tauri-drag-region': true }),
       h('div', { class: 'row actions' },
         h('span', { id: 'save-msg', class: 'muted' }),
@@ -3732,9 +4012,11 @@ function render() {
   refreshSaveState();
   fillDaemonChip();
   fillPendingBadge();
+  fillSortBadge();
+  if (S.tab === 'sort') fillSort();
   if (S.tab === 'rules') fillPreview();
   if (S.tab === 'journal') { renderJournalBody(); fillPending(); }
-  if (S.tab === 'home') { fillHomeStatus(); fillHomeWeek(); fillHomeRecent(); fillHomeChecks(); fillPending(); }
+  if (S.tab === 'home') { fillHomeStatus(); fillHomeWeek(); fillHomeRecent(); fillHomeChecks(); fillPending(); fillHomeSort(); }
   if (S.tab === 'dups') { fillDupProgress(); fillDupBar(); }
   if (S.tab === 'search') fillSearchResults();
   for (const [sel, y] of scroll) { const el = document.querySelector(sel); if (el) el.scrollTop = y; }
@@ -3782,11 +4064,12 @@ async function init() {
   setInterval(() => {
     if (document.hidden) return;
     if (S.tab === 'journal') { loadJournal(); loadPending(); }
-    if (S.tab === 'home') { loadHome(); loadPending(); }
+    if (S.tab === 'home') { loadHome(); loadPending(); if (Date.now() - homeSortAt > 60000) loadSort('home'); }
     if (S.tab === 'search' && S.search && S.search.data && !S.search.loading && S.search.stamp !== daemonStamp()) runSearch();
   }, 4000);
   loadPending();
   loadHome();
+  loadSort('home');
   if (looksNew() && !onboarded()) firstRunWizard();
   window.addEventListener('keydown', (e) => {
     if (!(e.ctrlKey || e.metaKey) || e.altKey) return;

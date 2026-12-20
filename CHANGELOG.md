@@ -3,6 +3,12 @@
 All notable changes to FilePilot are listed here. Versions follow [Semantic Versioning](https://semver.org/):
 a new major version may need you to review your rules, minor versions add features, patches fix bugs.
 
+## [Unreleased]
+
+### Added
+- **To sort** page: the files in Downloads (or the folders you choose) that no rule took, with up to three suggested folders each and the reason ("6 of 6 files from enel.ro went here"). The suggestions are learned on your computer from the files you sort there; a click moves the file (journaled, restorable), nothing moves on its own. When your choices agree, FilePilot proposes a rule. The Home page shows the first three files.
+- **Downloaded from** condition: the address a file was downloaded from and the page it came from, as Windows records them (`contains enel.ro`).
+
 ## [1.4.0] - 2026-11-22
 
 ### Added

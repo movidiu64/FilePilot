@@ -294,3 +294,20 @@ fn mark_pending_after_restore_lets_rule_run_again() {
     e.scan(&mut fs, &mut j, &ctx(&d, T0 + 10));
     assert!(fs.stat("/pdf/a.pdf").is_some(), "„în așteptare” bate restaurarea");
 }
+
+#[test]
+fn downloaded_from_condition_reads_the_zone_identifier() {
+    let (mut fs, mut j, d) = (MemFs::new(), MemJournal::new(), HashMap::new());
+    fs.add_file("/dl/f1.pdf", 10, 1);
+    fs.add_file("/dl/f2.pdf", 10, 1);
+    fs.add_file("/dl/f3.pdf", 10, 1);
+    fs.set_zone_identifier("/dl/f1.pdf", "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://cdn.enel.ro/x/f1.pdf\r\n");
+    fs.set_zone_identifier("/dl/f2.pdf", "[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=https://www.ENEL.ro/facturi\r\nHostUrl=https://s3.amazonaws.com/b/f2\r\n");
+    fs.set_zone_identifier("/dl/f3.pdf", "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://digi.ro/f3.pdf\r\n");
+    let cond = Condition::Text { field: TextField::Source, op: TextOp::Contains, value: "enel.ro".into() };
+    let mut e = Engine::new(vec![rule(cond, "/enel")], 0);
+    e.scan(&mut fs, &mut j, &ctx(&d, T0));
+    assert!(fs.stat("/enel/f1.pdf").is_some(), "download address");
+    assert!(fs.stat("/enel/f2.pdf").is_some(), "the page the link was on");
+    assert!(fs.stat("/dl/f3.pdf").is_some(), "another site stays");
+}

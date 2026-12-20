@@ -64,6 +64,13 @@ pub trait Fs {
         Ok(fingerprint(&self.read_prefix(p, u64::MAX)?))
     }
     fn metadata(&self, p: &Path) -> io::Result<FileStat>;
+    /// Where the file was downloaded from, as Windows recorded it (`Zone.Identifier`): the
+    /// download address and the page it came from, one per line, lowercase. `None` when the
+    /// file has no such record (not downloaded, or copied to a disk that cannot keep it).
+    fn source_url(&self, p: &Path) -> Option<String> {
+        let _ = p;
+        None
+    }
     fn create_dir_all(&mut self, p: &Path) -> io::Result<()>;
     /// Redenumire în interiorul aceluiași volum. Între volume trebuie să eșueze cu
     /// [`io::ErrorKind::CrossesDevices`].
@@ -97,6 +104,43 @@ pub trait Fs {
         }
         self.remove_dir_if_empty(p).map(|_| ())
     }
+}
+
+/// The addresses in a `Zone.Identifier` record (`HostUrl`, then `ReferrerUrl`), one per line,
+/// lowercase. `about:internet` and other placeholders are left out.
+pub fn parse_zone_identifier(text: &str) -> Option<String> {
+    let mut out: Vec<String> = Vec::new();
+    for key in ["hosturl", "referrerurl"] {
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            if !k.trim().eq_ignore_ascii_case(key) {
+                continue;
+            }
+            let v = v.trim().to_lowercase();
+            if (v.starts_with("http://") || v.starts_with("https://") || v.starts_with("ftp://")) && !out.contains(&v) {
+                out.push(v);
+            }
+        }
+    }
+    (!out.is_empty()).then(|| out.join("\n"))
+}
+
+/// The site of an address: `https://www.enel.ro/a/b?x` → `enel.ro`. Country domains with a
+/// second level (`co.uk`, `com.ro`) keep three parts. `None` if it is not a web address.
+pub fn site_of(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let host = rest.split(['/', '?', '#']).next()?;
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    let host = host.split(':').next()?.trim_end_matches('.').to_lowercase();
+    if host.is_empty() || host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return (!host.is_empty()).then_some(host);
+    }
+    let parts: Vec<&str> = host.split('.').filter(|p| !p.is_empty()).collect();
+    let keep = match parts.as_slice() {
+        [.., a, b] if b.len() == 2 && ["co", "com", "org", "net", "gov", "ac", "edu"].contains(a) => 3,
+        _ => 2,
+    };
+    Some(parts[parts.len().saturating_sub(keep)..].join("."))
 }
 
 /// Suffix of the folder an archive is extracted into before it gets its final name. The

@@ -359,3 +359,41 @@ fn std_fs_unpacks_a_zip_with_the_windows_tar() {
     assert!(!base.join("escaped.txt").exists());
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn zone_identifier_gives_download_and_page_addresses() {
+    let text = "[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=https://www.Enel.ro/facturi\r\nHostUrl=https://cdn.enel.ro/f/123.pdf\r\n";
+    assert_eq!(
+        org_fs::parse_zone_identifier(text).as_deref(),
+        Some("https://cdn.enel.ro/f/123.pdf\nhttps://www.enel.ro/facturi")
+    );
+    // Placeholders and empty records give nothing.
+    assert_eq!(org_fs::parse_zone_identifier("[ZoneTransfer]\nZoneId=3\nHostUrl=about:internet\n"), None);
+    assert_eq!(org_fs::parse_zone_identifier(""), None);
+}
+
+#[test]
+fn site_of_keeps_the_registered_domain() {
+    use org_fs::site_of;
+    assert_eq!(site_of("https://www.enel.ro/a/b?x=1").as_deref(), Some("enel.ro"));
+    assert_eq!(site_of("https://cdn.static.enel.ro/f.pdf").as_deref(), Some("enel.ro"));
+    assert_eq!(site_of("https://shop.amazon.co.uk/x").as_deref(), Some("amazon.co.uk"));
+    assert_eq!(site_of("https://emag.com.ro").as_deref(), Some("emag.com.ro"));
+    assert_eq!(site_of("https://user@files.example.com:8443/a").as_deref(), Some("example.com"));
+    assert_eq!(site_of("http://192.168.1.10/x").as_deref(), Some("192.168.1.10"));
+    assert_eq!(site_of("localhost"), None);
+}
+
+#[test]
+fn download_record_follows_the_file() {
+    let mut fs = MemFs::new();
+    fs.add_file(p("/d/f.pdf"), 10, 1);
+    fs.add_dir(p("/x"));
+    fs.set_zone_identifier(p("/d/f.pdf"), "[ZoneTransfer]\nHostUrl=https://a.ro/f.pdf\n");
+    assert_eq!(fs.source_url(&p("/d/f.pdf")).as_deref(), Some("https://a.ro/f.pdf"));
+    fs.copy(&p("/d/f.pdf"), &p("/x/c.pdf")).unwrap();
+    fs.rename(&p("/d/f.pdf"), &p("/x/f.pdf")).unwrap();
+    assert_eq!(fs.source_url(&p("/d/f.pdf")), None);
+    assert_eq!(fs.source_url(&p("/x/f.pdf")).as_deref(), Some("https://a.ro/f.pdf"));
+    assert_eq!(fs.source_url(&p("/x/c.pdf")).as_deref(), Some("https://a.ro/f.pdf"));
+}

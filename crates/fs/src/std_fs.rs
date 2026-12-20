@@ -121,6 +121,16 @@ impl Fs for StdFs {
         p.symlink_metadata().is_ok()
     }
 
+    #[cfg(windows)]
+    fn source_url(&self, p: &Path) -> Option<String> {
+        // The record is a small alternate data stream next to the file's content.
+        let mut ads = p.as_os_str().to_owned();
+        ads.push(":Zone.Identifier");
+        let mut buf = Vec::new();
+        fs::File::open(ads).ok()?.take(64 * 1024).read_to_end(&mut buf).ok()?;
+        crate::parse_zone_identifier(&String::from_utf8_lossy(&buf))
+    }
+
     fn metadata(&self, p: &Path) -> io::Result<FileStat> {
         let m = fs::metadata(p)?;
         Ok(FileStat { size: m.len(), modified: m.modified().map(unix_secs).unwrap_or(0) })

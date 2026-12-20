@@ -47,6 +47,9 @@ impl Fs for SysFs {
     fn in_use(&self, p: &Path) -> bool {
         StdFs.in_use(p)
     }
+    fn source_url(&self, p: &Path) -> Option<String> {
+        StdFs.source_url(p)
+    }
 
     fn read_prefix(&self, p: &Path, max: u64) -> io::Result<Vec<u8>> {
         StdFs.read_prefix(p, max)

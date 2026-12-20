@@ -564,3 +564,33 @@ fn variable_conditions() {
     let not = Condition::Var { name: "Year".into(), found: false };
     assert!(not.matches_meta(&FileMeta::new("/r/x.pdf", "/", 1, NOW, NOW), &ctx));
 }
+
+#[test]
+fn source_condition_reads_the_download_record_once() {
+    use std::cell::Cell;
+    use std::sync::Arc;
+    struct L {
+        asked: Cell<usize>,
+    }
+    impl ContentLoader for L {
+        fn load(&self, _m: &FileMeta) -> Option<Arc<str>> {
+            None
+        }
+        fn source(&self, _m: &FileMeta) -> Option<String> {
+            self.asked.set(self.asked.get() + 1);
+            Some("https://cdn.enel.ro/f.pdf\nhttps://www.enel.ro/facturi".into())
+        }
+    }
+    let m = meta("C:\\dl\\f.pdf", 10, 1, 1);
+    let l = L { asked: Cell::new(0) };
+    let p = Prepared::with_content(&m, &l);
+    let c = Condition::All(vec![
+        text(TextField::Source, TextOp::Contains, "ENEL.ro"),
+        text(TextField::Source, TextOp::DoesNotContain, "emag.ro"),
+    ]);
+    assert!(c.matches(&p, &ctx()));
+    assert_eq!(l.asked.get(), 1);
+    // Without a loader (or a record) the address is empty.
+    assert!(text(TextField::Source, TextOp::IsNothing, "").matches(&Prepared::new(&m), &ctx()));
+    assert!(!text(TextField::Source, TextOp::Contains, "enel").matches(&Prepared::new(&m), &ctx()));
+}

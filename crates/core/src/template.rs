@@ -336,6 +336,8 @@ fn resolve(v: &Var, meta: &FileMeta, ctx: &RenderCtx<'_>) -> Result<String, Temp
                 TextField::Extension => Cow::Owned(meta.extension()),
                 TextField::Path => Cow::Owned(meta.full_path()),
                 TextField::Folder => Cow::Owned(meta.folder()),
+                // Not offered for variables (the import refuses it).
+                TextField::Source => Cow::Borrowed(""),
             };
             dict.lookup(&text, ctx.lang)
                 .map_err(|e| TemplateError::InvalidVariable(name.clone(), e))?
@@ -351,6 +353,7 @@ fn resolve(v: &Var, meta: &FileMeta, ctx: &RenderCtx<'_>) -> Result<String, Temp
                 TextField::Extension => Cow::Owned(meta.extension().to_lowercase()),
                 TextField::Path => Cow::Owned(meta.full_path().to_lowercase()),
                 TextField::Folder => Cow::Owned(meta.folder().to_lowercase()),
+                TextField::Source => Cow::Borrowed(""),
             };
             // O cheie poate avea mai multe variante separate prin virgulă: „pdf, doc, docx”.
             dict.entries

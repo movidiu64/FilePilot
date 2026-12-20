@@ -718,6 +718,10 @@ impl ContentLoader for FsContent<'_> {
     fn load(&self, meta: &FileMeta) -> Option<Arc<str>> {
         self.doc(meta).map(|d| d.lower)
     }
+
+    fn source(&self, meta: &FileMeta) -> Option<String> {
+        self.fs.source_url(&meta.path)
+    }
 }
 
 impl FsContent<'_> {

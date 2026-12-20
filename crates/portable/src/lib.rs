@@ -56,6 +56,7 @@ fn field_name(f: TextField) -> &'static str {
         TextField::Path => "path",
         TextField::Folder => "folder",
         TextField::Content => "content",
+        TextField::Source => "source",
     }
 }
 
@@ -322,6 +323,7 @@ fn parse_field(x: &str, ctx: &str) -> R<TextField> {
         "path" => TextField::Path,
         "folder" => TextField::Folder,
         "content" => TextField::Content,
+        "source" => TextField::Source,
         _ => return bad(ctx, format!("câmp necunoscut „{x}”")),
     })
 }
@@ -539,10 +541,11 @@ pub fn import(text: &str) -> R<Bundle> {
                 Some(e @ Value::Obj(_)) => Some(extract_from(e, &ctx)?),
                 _ => None,
             };
-            dictionaries.insert(
-                name.clone(),
-                Dictionary { field: parse_field(req_str(d, "field", &ctx)?, &ctx)?, entries, default, extract },
-            );
+            let field = parse_field(req_str(d, "field", &ctx)?, &ctx)?;
+            if field == TextField::Source {
+                return bad(&ctx, "variables cannot look in the download address");
+            }
+            dictionaries.insert(name.clone(), Dictionary { field, entries, default, extract });
         }
     }
     Ok(Bundle { rules, dictionaries })

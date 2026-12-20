@@ -1,0 +1,11 @@
+[package]
+name = "org-learn"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Learns where the user puts files and suggests a folder (and rules) for new ones; no dependencies."
+
+[dependencies]
+org-fs = { path = "../fs" }
+org-portable = { path = "../portable" }

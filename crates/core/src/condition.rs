@@ -16,6 +16,9 @@ pub enum TextField {
     Folder,
     /// Textul din fișier (text simplu, DOCX, XLSX, ODT, PDF); se citește doar dacă e nevoie.
     Content,
+    /// Where the file was downloaded from: the download address and the page, one per line
+    /// (Windows `Zone.Identifier`). Empty for files that were not downloaded.
+    Source,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +104,10 @@ pub trait ContentLoader {
     }
     /// Ține minte rezultatul unei condiții pe conținut.
     fn remember(&self, _meta: &FileMeta, _key: u64, _matched: bool) {}
+    /// The addresses the file was downloaded from, lowercase, one per line ([`TextField::Source`]).
+    fn source(&self, _meta: &FileMeta) -> Option<String> {
+        None
+    }
 }
 
 /// Cheia stabilă (aceeași între versiuni de program) a unei condiții pe conținut: operația și
@@ -145,6 +152,7 @@ pub struct Prepared<'a> {
     ext: OnceCell<String>,
     path: OnceCell<String>,
     folder: OnceCell<String>,
+    source: OnceCell<String>,
     loader: Option<&'a dyn ContentLoader>,
     content: OnceCell<Option<Arc<str>>>,
     /// Rezultatul căutării dublurii, pe set de foldere căutate.
@@ -159,6 +167,7 @@ impl<'a> Prepared<'a> {
             ext: OnceCell::new(),
             path: OnceCell::new(),
             folder: OnceCell::new(),
+            source: OnceCell::new(),
             loader: None,
             content: OnceCell::new(),
             duplicate: std::cell::RefCell::new(Vec::new()),
@@ -176,6 +185,9 @@ impl<'a> Prepared<'a> {
             TextField::Extension => self.ext.get_or_init(|| self.meta.extension().to_lowercase()),
             TextField::Path => self.path.get_or_init(|| self.meta.full_path().to_lowercase()),
             TextField::Folder => self.folder.get_or_init(|| self.meta.folder().to_lowercase()),
+            TextField::Source => {
+                self.source.get_or_init(|| self.loader.and_then(|l| l.source(self.meta)).unwrap_or_default())
+            }
             TextField::Content => self
                 .content
                 .get_or_init(|| self.loader.and_then(|l| l.load(self.meta)))
@@ -239,6 +251,7 @@ impl Condition {
             Condition::Text { field: TextField::Name | TextField::Extension, .. } => 1,
             // Citirea fișierului: ultima, după toate testele pe metadate.
             Condition::Text { field: TextField::Content, .. } => 10,
+            Condition::Text { field: TextField::Source, .. } => 4,
             // Listarea folderului și compararea fișierelor de aceeași dimensiune.
             Condition::Duplicate { .. } => 9,
             // Possibly the file's text, and a search in it.

@@ -30,6 +30,8 @@ use org_store::{JournalQuery, Store};
 use org_sysfs::SysFs;
 use tauri::{Manager, State};
 
+mod sort;
+
 /// Câte fișiere se parcurg cel mult la previzualizare, și câte se listează.
 const MAX_SCAN: usize = 200_000;
 const MAX_LIST: usize = 300;
@@ -1033,15 +1035,19 @@ fn rule_names(files: &DataFiles) -> HashMap<u64, String> {
     org_portable::assign_ids(&mut rules);
     let mut names: HashMap<u64, String> = rules.into_iter().map(|r| (r.id, r.name)).collect();
     names.insert(MANUAL_RULE, manual_name(files).into());
+    names.insert(sort::SORT_RULE, sort::rule_name(lang_en(files)).into());
     names
 }
 
 /// Operațiile făcute din pagina Dubluri apar în jurnal sub această „regulă”.
 const MANUAL_RULE: u64 = u64::MAX;
 
+fn lang_en(files: &DataFiles) -> bool {
+    read_settings(files).iter().any(|(k, v)| k == "lang" && matches!(v, Value::Str(x) if x == "en"))
+}
+
 fn manual_name(files: &DataFiles) -> &'static str {
-    let en = read_settings(files).iter().any(|(k, v)| k == "lang" && matches!(v, Value::Str(x) if x == "en"));
-    if en { "Duplicates (manual)" } else { "Dubluri (manual)" }
+    if lang_en(files) { "Duplicates (manual)" } else { "Dubluri (manual)" }
 }
 
 /// Tipul acțiunilor (pentru „ce urmează după confirmare”).
@@ -1646,6 +1652,12 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            sort::unsorted,
+            sort::sort_file,
+            sort::ignore_file,
+            sort::dismiss_hint,
+            sort::forget_learning,
+            sort::set_sort_folders,
             test_variable,
             file_text,
             search_files,

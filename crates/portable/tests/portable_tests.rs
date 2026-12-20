@@ -332,3 +332,16 @@ fn bad_variable_definitions_are_reported() {
         assert!(import(&text).is_err(), "{extract}");
     }
 }
+
+#[test]
+fn source_field_round_trips_and_is_refused_for_variables() {
+    let text = r#"{"app":"filepilot","schema_version":1,"rules":[{"name":"Enel","folders":[{"path":"C:\\dl","recursive":false}],
+        "condition":{"type":"all","items":[{"type":"text","field":"source","op":"contains","value":"enel.ro"}]},
+        "actions":[{"type":"move","dest":"C:\\Facturi"}]}],"dictionaries":{}}"#;
+    let b = org_portable::import(text).unwrap();
+    let again = org_portable::import(&org_portable::export(&b.rules, &b.dictionaries, true)).unwrap();
+    assert_eq!(again.rules[0].condition, b.rules[0].condition);
+    assert!(org_portable::export(&b.rules, &b.dictionaries, true).contains("\"source\""));
+    let var = r#"{"app":"filepilot","schema_version":1,"rules":[],"dictionaries":{"X":{"field":"source","entries":[["enel","Enel"]]}}}"#;
+    assert!(org_portable::import(var).is_err());
+}

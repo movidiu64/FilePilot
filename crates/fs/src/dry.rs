@@ -84,6 +84,13 @@ impl Fs for DryFs<'_> {
         self.inner.read_prefix(p, max)
     }
 
+    fn source_url(&self, p: &Path) -> Option<String> {
+        if self.removed.contains(p) {
+            return None;
+        }
+        self.inner.source_url(&self.real(p))
+    }
+
     fn exists(&self, p: &Path) -> bool {
         if self.added.contains_key(p) || self.dirs.contains(p) {
             return true;

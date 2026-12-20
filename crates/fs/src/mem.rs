@@ -29,6 +29,8 @@ pub struct MemFs {
     pub lists: std::cell::Cell<usize>,
     /// Fișiere „deschise de alt program”.
     pub busy: std::collections::BTreeSet<PathBuf>,
+    /// Download records (`Zone.Identifier` text), by file.
+    sources: BTreeMap<PathBuf, String>,
 }
 
 fn not_found() -> io::Error {
@@ -50,6 +52,11 @@ impl MemFs {
     pub fn add_file_with(&mut self, p: impl AsRef<Path>, content: &[u8], modified: i64) {
         self.add_file(&p, content.len() as u64, modified);
         self.contents.insert(p.as_ref().to_path_buf(), content.to_vec());
+    }
+
+    /// Gives the file a `Zone.Identifier` record (it moves with the file on rename).
+    pub fn set_zone_identifier(&mut self, p: impl AsRef<Path>, text: &str) {
+        self.sources.insert(p.as_ref().to_path_buf(), text.to_string());
     }
 
     pub fn add_dir(&mut self, p: impl AsRef<Path>) {
@@ -161,6 +168,11 @@ impl Fs for MemFs {
         self.files.contains_key(p) || self.dirs.contains(p)
     }
 
+    fn source_url(&self, p: &Path) -> Option<String> {
+        self.files.get(p)?;
+        crate::parse_zone_identifier(self.sources.get(p)?)
+    }
+
     fn metadata(&self, p: &Path) -> io::Result<FileStat> {
         self.files.get(p).copied().ok_or_else(not_found)
     }
@@ -187,6 +199,9 @@ impl Fs for MemFs {
         if let Some(c) = self.contents.remove(from) {
             self.contents.insert(to.to_path_buf(), c);
         }
+        if let Some(z) = self.sources.remove(from) {
+            self.sources.insert(to.to_path_buf(), z);
+        }
         Ok(())
     }
 
@@ -205,11 +220,17 @@ impl Fs for MemFs {
         if let Some(c) = self.contents.get(from).cloned() {
             self.contents.insert(to.to_path_buf(), c);
         }
+        // Windows copies the download record with the file.
+        match self.sources.get(from).cloned() {
+            Some(z) => self.sources.insert(to.to_path_buf(), z),
+            None => self.sources.remove(to),
+        };
         Ok(st.size)
     }
 
     fn remove_file(&mut self, p: &Path) -> io::Result<()> {
         self.tick()?;
+        self.sources.remove(p);
         self.files.remove(p).map(|_| ()).ok_or_else(not_found)
     }
 

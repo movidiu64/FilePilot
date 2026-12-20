@@ -27,6 +27,7 @@ org-sysfs = { path = "../sysfs" }
 org-paths = { path = "../paths" }
 org-actions = { path = "../actions" }
 org-update = { path = "../update" }
+org-learn = { path = "../learn" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [features]
