@@ -1658,6 +1658,7 @@ fn main() {
             sort::dismiss_hint,
             sort::forget_learning,
             sort::set_sort_folders,
+            sort::trash_old_versions,
             test_variable,
             file_text,
             search_files,

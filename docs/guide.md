@@ -180,6 +180,8 @@ Every move is in the journal (as *To sort (manual)*) and can be restored; a rest
 
 When your choices agree, for example the last 6 files from enel.ro all went to `Facturi\Enel` (at least 4 files, and 9 of 10 with that clue going to the same folder), FilePilot proposes a rule: **Create the rule** opens it in the editor (not saved yet: check the preview, turn on simulation if you like, then save), **No, thanks** never proposes it again. The Home page shows the first three files to sort and the proposed rule.
 
+**Old versions**: installers that differ only in their version, in the same folder (`rufus-3.14.exe`, `rufus-3.6.exe` next to `rufus-3.17.exe`; `7z1900-x64.exe` next to `7z2501-x64.exe`), are listed with the version kept and the size the old ones take. The numbers that change between the names are the version, compared as numbers (3.10 is newer than 3.6); architecture words (`x64`, `x86`, `arm64`, `win32`…) are part of the name, so a 32-bit and a 64-bit installer are two programs. Only installers and disk images count (`exe`, `msi`, `msix`, `appx`, `apk`, `iso`); a copy of the newest version (`rufus-3.17 (1).exe`) is listed only if its content is identical. **Move to Recycle Bin** (per program, or all at once) never touches the newest version and is journaled, so each file can be restored; **Keep them** stops proposing them until they change.
+
 ## Search
 
 The **Search** page finds files in the folders your rules watch, like a small Everything for your own folders:
@@ -328,7 +330,7 @@ Configuration: `crates/app/tauri.bundle.json` (merged over `tauri.conf.json` onl
 | `org-journal` | write-ahead journal, crash recovery, restore | — |
 | `org-actions` | action executor | — |
 | `org-content` | text extraction: UTF-8/UTF-16/Windows-1250, DOCX, XLSX, ODT, PDF (DEFLATE, ZIP, objects, ToUnicode fonts) | — |
-| `org-engine` | scanning, stable-file detection, state, retries, duplicates | — |
+| `org-engine` | scanning, stable-file detection, state, retries, duplicates, older versions of installers | — |
 | `org-portable` | `.orgrules` import/export, permanent ids | — |
 | `org-paths` | data folder, instance lock | — |
 | `org-store` | SQLite storage (schema 5, migrated automatically) | rusqlite |

@@ -606,3 +606,6 @@ details.var-json:not([open]) > summary { border-bottom: 0; }
 .btn.link-btn { background: none; border: 0; color: var(--accent); padding: 0 4px; text-decoration: underline; }
 .sort-folders { gap: 6px; margin: 8px 0 12px; }
 @media (max-width: 760px) { .sort-row { grid-template-columns: 1fr; } .sugg-box { justify-content: flex-start; } }
+.old-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 8px 14px; border-bottom: 1px solid var(--line2); }
+.old-row:last-child { border-bottom: 0; }
+.old-card .ch .btn svg { width: 13px; height: 13px; }

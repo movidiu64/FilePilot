@@ -3177,6 +3177,42 @@ function hintCard(hint) {
         h('button', { type: 'button', class: 'btn', onclick: () => dismissHint(hint) }, t('hintNo')))));
 }
 
+/// Older versions of the same installers: keep the newest, the rest can go to the Recycle Bin.
+async function trashOld(groups) {
+  const n = groups.reduce((a, g) => a + g.old.length, 0);
+  const bytes = groups.reduce((a, g) => a + g.old.reduce((b, f) => b + f.size, 0), 0);
+  if (!await confirmModal(t('oldAsk', { files: nFiles(n), size: fmtBytes(bytes) }), t('oldTrash'))) return;
+  let r;
+  try { r = await jsonCmd('trash_old_versions', { text: JSON.stringify(groups.map((g) => ({ keep: g.keep.path, remove: g.old.map((f) => f.path) }))) }); }
+  catch (e) { toast(String(e), true); return; }
+  toast(r.failed.length ? t('oldPartly', { n: r.done, f: r.failed.length }) : t('oldDone', { files: nFiles(r.done), size: fmtBytes(r.freed) }), !!r.failed.length);
+  loadSort('page');
+  if (S.tab === 'home') loadSort('home');
+}
+
+async function keepOld(g) {
+  for (const f of g.old) { try { await invoke('ignore_file', { path: f.path }); } catch (_) { /* gone */ } }
+  toast(t('oldKept', { name: g.name }));
+  loadSort(S.tab === 'home' ? 'home' : 'page');
+}
+
+function oldVersionsCard(groups) {
+  const n = groups.reduce((a, g) => a + g.old.length, 0);
+  const bytes = groups.reduce((a, g) => a + g.old.reduce((b, f) => b + f.size, 0), 0);
+  const ver = (f) => (f.copy ? t('oldCopy') : f.version || f.name);
+  return h('section', { class: 'card old-card' },
+    h('div', { class: 'ch' }, h('span', {}, t('oldTitle', { files: nFiles(n), size: fmtBytes(bytes) })),
+      h('button', { type: 'button', class: 'btn small primary', onclick: () => trashOld(groups) }, icon('trash'), t('oldTrashAll'))),
+    groups.map((g) => h('div', { class: 'old-row' },
+      h('div', { class: 'pmain' },
+        h('span', { class: 'ell' }, h('strong', {}, g.name), ' · ', t('oldKeep', { v: g.keep.version || g.keep.name })),
+        h('span', { class: 'muted small ell', title: g.old.map((f) => f.path).join('\n') },
+          t('oldList', { list: g.old.map(ver).join(', '), size: fmtBytes(g.old.reduce((b, f) => b + f.size, 0)) }))),
+      h('div', { class: 'row' },
+        h('button', { type: 'button', class: 'btn small', onclick: () => trashOld([g]) }, t('oldTrash')),
+        h('button', { type: 'button', class: 'btn small', title: t('oldKeepAllHelp'), onclick: () => keepOld(g) }, t('oldKeepAll'))))));
+}
+
 /// The sorting folders: Downloads until the user chooses others.
 async function editSortFolders() {
   const cur = ((S.sort.data && S.sort.data.folders) || []).slice();
@@ -3230,6 +3266,7 @@ function fillSort() {
   const empty = !data.folders.length ? t('sortNoFolders') : t('sortEmpty');
   fill(box,
     data.hint ? hintCard(data.hint) : null,
+    data.versions && data.versions.length ? oldVersionsCard(data.versions) : null,
     h('section', { class: 'card sort-card' },
       data.missing.length ? h('p', { class: 'warn pad' }, t('homeUnavailable', { list: data.missing.join(', ') })) : null,
       !data.learned && rows.length ? h('p', { class: 'muted pad sort-intro' }, t('sortFirstTime')) : null,
@@ -3268,6 +3305,11 @@ function fillHomeSort() {
   fill(box, h('section', { class: 'card' },
     h('div', { class: 'ch' }, h('span', {}, t('sortHomeTitle', { files: nFiles(d.total) })),
       h('button', { type: 'button', class: 'btn small', onclick: () => setTab('sort') }, t('sortSeeAll'))),
+    d.versions && d.versions.length ? h('div', { class: 'hint-line' },
+      h('span', {}, t('oldShort', { files: nFiles(d.versions.reduce((a, g) => a + g.old.length, 0)),
+        size: fmtBytes(d.versions.reduce((a, g) => a + g.old.reduce((b, f) => b + f.size, 0), 0)), list: d.versions.map((g) => g.name).slice(0, 4).join(', ') })),
+      h('button', { type: 'button', class: 'btn small primary', onclick: () => trashOld(d.versions) }, t('oldTrashAll')),
+      h('button', { type: 'button', class: 'btn small', onclick: () => setTab('sort') }, t('oldSee'))) : null,
     d.hint ? h('div', { class: 'hint-line' }, h('span', {}, t('hintShort', { clue: clueText(d.hint.kind, d.hint.value), dest: quote(shortDir(d.hint.dest)) })),
       h('button', { type: 'button', class: 'btn small primary', onclick: () => ruleFromHint(d.hint) }, t('hintCreate')),
       h('button', { type: 'button', class: 'btn small', onclick: () => dismissHint(d.hint) }, t('hintNo'))) : null,

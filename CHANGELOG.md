@@ -7,6 +7,7 @@ a new major version may need you to review your rules, minor versions add featur
 
 ### Added
 - **To sort** page: the files in Downloads (or the folders you choose) that no rule took, with up to three suggested folders each and the reason ("6 of 6 files from enel.ro went here"). The suggestions are learned on your computer from the files you sort there; a click moves the file (journaled, restorable), nothing moves on its own. When your choices agree, FilePilot proposes a rule. The Home page shows the first three files.
+- **Old versions** on the To sort page: installers that differ only in their version (`rufus-3.14.exe` next to `rufus-3.17.exe`, `7z1900-x64.exe` next to `7z2501-x64.exe`) are listed with the space they take; one click sends them to the Recycle Bin, keeping the newest. Architectures (`x64`, `x86`, `arm64`) are not versions; only installers and disk images count.
 - **Downloaded from** condition: the address a file was downloaded from and the page it came from, as Windows records them (`contains enel.ro`).
 
 ## [1.4.0] - 2026-11-22

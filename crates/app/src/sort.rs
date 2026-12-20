@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use org_core::{ContentLoader, FileMeta, Template};
 use org_fs::Fs;
 use org_journal::{Journal, NewEntry, OpKind, Status};
+use org_engine::versions::{old_versions, Listed, Versioned};
 use org_learn::{features, norm_dest, rule_hints, value_of, Input, Kind, Memory, Model, Sample};
 use org_paths::DataFiles;
 use org_portable::json::{self, Value};
@@ -190,6 +191,7 @@ pub async fn unsorted(fallback: String, limit: Option<usize>, files: State<'_, D
     }
     found.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
     let total = found.len();
+    let versions = version_groups(&fs, &found);
     found.truncate(limit.unwrap_or(MAX_FILES).min(MAX_FILES));
 
     let mut is_dir: HashMap<String, bool> = HashMap::new();
@@ -255,7 +257,96 @@ pub async fn unsorted(fallback: String, limit: Option<usize>, files: State<'_, D
         ("learned", int(samples.len())),
         ("known", Value::Arr(known)),
         ("hint", hint),
+        ("versions", versions),
     ])))
+}
+
+/// Older versions of the same installer among the waiting files (all of them, not only the
+/// listed ones). Copies of the newest version count only if their content is the same.
+fn version_groups(fs: &SysFs, found: &[(PathBuf, u64, i64)]) -> Value {
+    let listed: Vec<Listed> = found.iter().map(|(p, size, modified)| Listed { path: p.clone(), size: *size, modified: *modified }).collect();
+    let file = |v: &Versioned, copy: bool| {
+        obj(vec![
+            ("path", s(&v.path.to_string_lossy())),
+            ("name", s(&v.path.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default())),
+            ("version", s(&v.version)),
+            ("size", int(v.size)),
+            ("copy", Value::Bool(copy)),
+        ])
+    };
+    let mut out = Vec::new();
+    for g in old_versions(&listed) {
+        let copies: Vec<&Versioned> = g
+            .copies
+            .iter()
+            .filter(|c| c.size == g.keep.size && fs.same_content(&g.keep.path, &c.path).unwrap_or(false))
+            .collect();
+        if g.old.is_empty() && copies.is_empty() {
+            continue;
+        }
+        let remove: Vec<Value> = copies.iter().map(|c| file(c, true)).chain(g.old.iter().map(|o| file(o, false))).collect();
+        out.push(obj(vec![("name", s(&g.name)), ("keep", file(&g.keep, false)), ("old", Value::Arr(remove))]));
+    }
+    Value::Arr(out)
+}
+
+/// Sends older versions to the Recycle Bin. `text`: `[{"keep": path, "remove": [paths]}]`.
+/// Nothing is removed if the kept file is gone (the newest version always stays). Journaled,
+/// so each file can be restored.
+#[tauri::command]
+pub async fn trash_old_versions(text: String, files: State<'_, DataFiles>, search: State<'_, SearchState>) -> Result<String, String> {
+    let v = json::parse(&text).map_err(|e| format!("{e:?}"))?;
+    let Value::Arr(items) = v else { return Err("bad request".into()) };
+    let path_of = |o: &[(String, Value)], k: &str| {
+        o.iter().find_map(|(x, v)| match (x == k, v) {
+            (true, Value::Str(p)) => Some(PathBuf::from(p)),
+            _ => None,
+        })
+    };
+    let mut store = Store::open(&files.db).map_err(|e| e.to_string())?;
+    let mut fs = SysFs;
+    let run_id = store.next_run_id();
+    let (mut done, mut freed, mut failed) = (0u64, 0u64, Vec::new());
+    for it in items {
+        let Value::Obj(o) = it else { continue };
+        let Some(keep) = path_of(&o, "keep") else { continue };
+        if fs.metadata(&keep).is_err() {
+            continue;
+        }
+        let remove: Vec<PathBuf> = match o.iter().find(|(k, _)| k == "remove") {
+            Some((_, Value::Arr(a))) => a.iter().filter_map(|x| if let Value::Str(p) = x { Some(PathBuf::from(p)) } else { None }).collect(),
+            _ => Vec::new(),
+        };
+        for r in remove {
+            if norm_dest(&r.to_string_lossy()) == norm_dest(&keep.to_string_lossy()) {
+                continue;
+            }
+            let Ok(st) = fs.metadata(&r) else { continue };
+            let id = store.begin(NewEntry {
+                run_id,
+                rule_id: SORT_RULE,
+                ts: now_ts(),
+                kind: OpKind::Trash,
+                src: r.clone(),
+                dst: Some(keep.clone()),
+                size: st.size,
+                mtime: st.modified,
+            });
+            match fs.trash(&r) {
+                Ok(()) => {
+                    store.finish(id, Status::Done);
+                    done += 1;
+                    freed += st.size;
+                    search.touch([r.clone()]);
+                }
+                Err(e) => {
+                    store.finish(id, Status::Failed(e.to_string()));
+                    failed.push(s(&format!("{}: {e}", r.display())));
+                }
+            }
+        }
+    }
+    Ok(json::to_string_pretty(&obj(vec![("done", int(done)), ("freed", int(freed)), ("failed", Value::Arr(failed))])))
 }
 
 /// Moves a file into `dest` (created if needed; a taken name gets `_2`), journals it and
