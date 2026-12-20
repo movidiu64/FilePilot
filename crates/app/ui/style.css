@@ -590,7 +590,11 @@ details.var-json:not([open]) > summary { border-bottom: 0; }
 .sort-row { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(0, auto); gap: 14px; align-items: center;
   padding: 8px 14px; border-bottom: 1px solid var(--line2); }
 .sort-row:last-child { border-bottom: 0; }
-.sort-row:hover { background: var(--hover); }
+.sort-row:hover, .old-row:hover { background: var(--accent-bg); box-shadow: inset 3px 0 0 var(--accent); }
+/* What a click on "Move to Recycle Bin" would remove: that row, or all of them. */
+.old-row:has(.trash-one:hover), .old-row:has(.trash-one:focus-visible),
+.old-card:has(.trash-all:hover) .old-row, .old-card:has(.trash-all:focus-visible) .old-row { background: var(--bad-bg); box-shadow: inset 3px 0 0 var(--bad); }
+.btn.trash-one:hover { border-color: var(--bad); color: var(--bad); }
 .sort-row.busy { opacity: .55; }
 .sort-row .sname { font-weight: 500; }
 .sort-row .why { color: var(--ok); }

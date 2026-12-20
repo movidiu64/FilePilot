@@ -3204,7 +3204,7 @@ function oldVersionsCard(groups) {
   const ver = (f, g) => (f.copy ? t('oldCopy') : f.version === g.keep.version ? t('oldFrom', { d: day(f.modified) }) : f.version || f.name);
   return h('section', { class: 'card old-card' },
     h('div', { class: 'ch' }, h('span', {}, t('oldTitle', { files: nFiles(n), size: fmtBytes(bytes) })),
-      h('button', { type: 'button', class: 'btn small primary', onclick: () => trashOld(groups) }, icon('trash'), t('oldTrashAll'))),
+      h('button', { type: 'button', class: 'btn small primary trash-all', onclick: () => trashOld(groups) }, icon('trash'), t('oldTrashAll'))),
     groups.map((g) => h('div', { class: 'old-row' },
       h('div', { class: 'pmain' },
         h('span', { class: 'ell', title: g.keep.path }, h('strong', {}, g.name), ' · ',
@@ -3212,7 +3212,7 @@ function oldVersionsCard(groups) {
         h('span', { class: 'muted small ell', title: g.old.map((f) => f.path).join('\n') },
           t('oldList', { list: g.old.map((f) => ver(f, g)).join(', '), size: fmtBytes(g.old.reduce((b, f) => b + f.size, 0)) }))),
       h('div', { class: 'row' },
-        h('button', { type: 'button', class: 'btn small', onclick: () => trashOld([g]) }, t('oldTrash')),
+        h('button', { type: 'button', class: 'btn small trash-one', onclick: () => trashOld([g]) }, t('oldTrash')),
         h('button', { type: 'button', class: 'btn small', title: t('oldKeepAllHelp'), onclick: () => keepOld(g) }, t('oldKeepAll'))))));
 }
 

@@ -168,6 +168,8 @@ pub async fn unsorted(fallback: String, limit: Option<usize>, files: State<'_, D
     let now = now_ts();
 
     let mut found: Vec<(PathBuf, u64, i64)> = Vec::new();
+    // When each file arrived (the later of created and modified), for telling downloads apart.
+    let mut arrived: HashMap<PathBuf, i64> = HashMap::new();
     let mut missing = Vec::new();
     for dir in &folders {
         let Ok(list) = fs.list_dir(dir) else {
@@ -182,16 +184,17 @@ pub async fn unsorted(fallback: String, limit: Option<usize>, files: State<'_, D
             if skip_name(&name) {
                 continue;
             }
-            let Some((st, _)) = e.stat.or_else(|| fs.stat_full(&e.path).ok()) else { continue };
+            let Some((st, created)) = e.stat.or_else(|| fs.stat_full(&e.path).ok()) else { continue };
             if st.modified > now - QUIET_SECS || mem.is_ignored(&e.path.to_string_lossy(), st.size, st.modified) {
                 continue;
             }
+            arrived.insert(e.path.clone(), created.max(st.modified));
             found.push((e.path, st.size, st.modified));
         }
     }
     found.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
     let total = found.len();
-    let versions = version_groups(&fs, &found);
+    let versions = version_groups(&fs, &found, &arrived);
     found.truncate(limit.unwrap_or(MAX_FILES).min(MAX_FILES));
 
     let mut is_dir: HashMap<String, bool> = HashMap::new();
@@ -263,7 +266,7 @@ pub async fn unsorted(fallback: String, limit: Option<usize>, files: State<'_, D
 
 /// Older versions of the same installer among the waiting files (all of them, not only the
 /// listed ones). Copies of the newest version count only if their content is the same.
-fn version_groups(fs: &SysFs, found: &[(PathBuf, u64, i64)]) -> Value {
+fn version_groups(fs: &SysFs, found: &[(PathBuf, u64, i64)], arrived: &HashMap<PathBuf, i64>) -> Value {
     let listed: Vec<Listed> = found
         .iter()
         .filter(|(p, ..)| {
@@ -273,7 +276,9 @@ fn version_groups(fs: &SysFs, found: &[(PathBuf, u64, i64)]) -> Value {
         .map(|(p, size, modified)| Listed {
             path: p.clone(),
             size: *size,
-            modified: *modified,
+            // A browser may give a download the server's date; the creation date is when it
+            // arrived here. The later of the two is the download's date.
+            modified: arrived.get(p).copied().unwrap_or(*modified).max(*modified),
             site: fs.source_url(p).and_then(|u| u.lines().find_map(org_fs::site_of)),
         })
         .collect();

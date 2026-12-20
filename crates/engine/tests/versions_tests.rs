@@ -102,3 +102,11 @@ fn different_folders_and_extensions_are_different_programs() {
     assert_eq!(g[0].keep.version, "22.1.0");
     assert_eq!(names(&g[0].old), ["node-v20.9.0-x64.msi"]);
 }
+
+#[test]
+fn a_new_download_takes_the_free_name_again() {
+    // "ChromeSetup (2).exe" stayed after a cleanup; the next download is "ChromeSetup.exe".
+    let g = old_versions(&[at("ChromeSetup (2).exe", 100, None), at("ChromeSetup.exe", 500, None)]);
+    assert_eq!(g[0].keep.path, PathBuf::from("/dl/ChromeSetup.exe"));
+    assert_eq!(names(&g[0].copies), ["ChromeSetup (2).exe"]);
+}
