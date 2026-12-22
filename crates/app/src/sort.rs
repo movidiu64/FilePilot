@@ -1,16 +1,18 @@
-//! The "To sort" page: files waiting in the sorting folders (Downloads by default) with the
-//! folders the user is likely to want, learned from the files sorted here before
-//! ([`org_learn`]). A sort is a journaled move (it can be undone, and an undone move is
-//! forgotten by the model). Nothing moves without a click.
+//! The "Smart sort" page: the files waiting in the folders the rules watch (plus Downloads and
+//! the folders the user adds) that no active rule takes. Each gets the folders the user is
+//! likely to want: from a rule that is off or simulating ([`org_engine::smart`]) and from the
+//! files sorted here before ([`org_learn`]). A sort is a journaled move (it can be undone, and
+//! an undone move is forgotten by the model). Nothing moves without a click.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use org_core::{ContentLoader, FileMeta, Template};
+use org_core::{timefmt::Lang, ContentLoader, EvalCtx, FileMeta, RenderCtx, Rule, Template, Tz, WatchedFolder};
 use org_fs::Fs;
 use org_journal::{Journal, NewEntry, OpKind, Status};
+use org_engine::smart::{clears, folder_key, rule_dests, scan, Judge, Verdict, Waiting};
 use org_engine::versions::{old_versions, Listed, Versioned};
 use org_learn::{features, norm_dest, rule_hints, value_of, Input, Kind, Memory, Model, Sample};
 use org_paths::DataFiles;
@@ -19,7 +21,7 @@ use org_store::Store;
 use org_sysfs::SysFs;
 use tauri::State;
 
-use crate::{int, now_ts, obj, read_settings, s, write_settings, SearchState};
+use crate::{disk_rules, int, lang_en, locked, now_ts, obj, offset_at, read_settings, s, write_settings, Gate, SearchState};
 
 /// Journal entries of sorts made on this page use this "rule".
 pub const SORT_RULE: u64 = u64::MAX - 1;
@@ -31,11 +33,16 @@ const TEXT_BUDGET: Duration = Duration::from_secs(3);
 const MAX_TEXT_SIZE: u64 = 30 * 1024 * 1024;
 /// A file changed in the last minute is still arriving (or a rule is about to take it).
 const QUIET_SECS: i64 = 60;
+/// Files looked at in all folders together, and how long listing them may take.
+const MAX_SCAN: usize = 20_000;
+const SCAN_BUDGET: Duration = Duration::from_secs(4);
+/// Larger files are not compared byte by byte only to say "identical copy".
+const MAX_COMPARE: u64 = 256 * 1024 * 1024;
 const LEARN_FILE: &str = "learn.json";
-const FOLDERS_KEY: &str = "sort_folders";
+const FOLDERS_KEY: &str = "smart_folders";
 
 pub fn rule_name(en: bool) -> &'static str {
-    if en { "To sort (manual)" } else { "De sortat (manual)" }
+    if en { "Smart sort" } else { "Sortare smart" }
 }
 
 fn learn_path(files: &DataFiles) -> PathBuf {
@@ -54,31 +61,99 @@ fn write_memory(files: &DataFiles, m: &Memory) -> Result<(), String> {
     fs::rename(&tmp, &path).map_err(|e| e.to_string())
 }
 
-/// The sorting folders from the settings; Downloads (`fallback`) until the user chooses.
-fn sort_folders(files: &DataFiles, fallback: &str) -> Vec<PathBuf> {
-    match read_settings(files).into_iter().find(|(k, _)| k == FOLDERS_KEY) {
-        Some((_, Value::Arr(a))) => a
-            .into_iter()
-            .filter_map(|v| match v {
-                Value::Str(p) if !p.trim().is_empty() => Some(PathBuf::from(p.trim())),
-                _ => None,
-            })
-            .collect(),
-        _ if !fallback.trim().is_empty() => vec![PathBuf::from(fallback.trim())],
-        _ => Vec::new(),
-    }
+/// A folder of the page.
+#[derive(Debug, Clone)]
+struct Place {
+    path: PathBuf,
+    recursive: bool,
+    /// Switched off: shown in the list, not looked at.
+    on: bool,
+    /// Added by the user (it can be removed; the others can only be switched off).
+    own: bool,
+    downloads: bool,
+    /// The rules that watch it.
+    rules: Vec<String>,
 }
 
-#[tauri::command]
-pub fn set_sort_folders(paths: Vec<String>, files: State<'_, DataFiles>) -> Result<(), String> {
-    let mut seen: Vec<String> = Vec::new();
-    for p in paths {
-        let p = p.trim().to_string();
-        if !p.is_empty() && !seen.iter().any(|x| norm_dest(x) == norm_dest(&p)) {
-            seen.push(p);
+/// The folders of the page: those the active rules watch, Downloads and the user's own, with
+/// the user's settings (on/off, subfolders) on top. Subfolders are off until asked for: a rule
+/// may watch a whole archive, which is not waiting to be sorted.
+fn places(files: &DataFiles, rules: &[Rule], downloads: &str) -> Vec<Place> {
+    let mut out: Vec<Place> = Vec::new();
+    let mut place = |path: &Path| -> usize {
+        let key = folder_key(path);
+        if let Some(i) = out.iter().position(|p| folder_key(&p.path) == key) {
+            return i;
+        }
+        out.push(Place { path: path.to_path_buf(), recursive: false, on: true, own: false, downloads: false, rules: Vec::new() });
+        out.len() - 1
+    };
+    let mut marks: Vec<(usize, Option<String>)> = Vec::new();
+    if !downloads.trim().is_empty() {
+        marks.push((place(Path::new(downloads.trim())), None));
+    }
+    for r in rules.iter().filter(|r| r.enabled) {
+        for w in &r.folders {
+            marks.push((place(&w.path), Some(r.name.clone())));
         }
     }
-    write_settings(&files, FOLDERS_KEY, Some(Value::Arr(seen.into_iter().map(Value::Str).collect())))
+    // Off until the user says otherwise: a folder rules put files in (what is there is sorted
+    // already) and one only watched for copies or commands (a backup of the documents).
+    let active = || rules.iter().filter(|r| r.enabled);
+    let dests: Vec<String> = rule_dests(active()).iter().map(|(d, _)| folder_key(d)).collect();
+    let emptied: Vec<String> = active().filter(|r| clears(r)).flat_map(|r| r.folders.iter().map(|w| folder_key(&w.path))).collect();
+    for p in &mut out {
+        let key = folder_key(&p.path);
+        p.on = key == folder_key(Path::new(downloads.trim())) || (emptied.contains(&key) && !dests.contains(&key));
+    }
+    let saved = match read_settings(files).into_iter().find(|(k, _)| k == FOLDERS_KEY) {
+        Some((_, Value::Arr(a))) => a,
+        _ => Vec::new(),
+    };
+    for v in saved {
+        let Value::Obj(o) = v else { continue };
+        let flag = |k: &str| o.iter().any(|(x, v)| x == k && matches!(v, Value::Bool(true)));
+        let Some(path) = o.iter().find_map(|(k, v)| match v {
+            Value::Str(p) if k == "path" && !p.trim().is_empty() => Some(PathBuf::from(p.trim())),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let at = out.iter().position(|p| folder_key(&p.path) == folder_key(&path));
+        match at {
+            Some(i) => {
+                out[i].on = flag("on");
+                out[i].recursive = flag("recursive");
+            }
+            None if flag("own") => out.push(Place {
+                path,
+                recursive: flag("recursive"),
+                on: flag("on"),
+                own: true,
+                downloads: false,
+                rules: Vec::new(),
+            }),
+            // A folder of a rule that no longer watches it.
+            None => {}
+        }
+    }
+    for (i, rule) in marks {
+        match rule {
+            None => out[i].downloads = true,
+            Some(name) if !out[i].rules.contains(&name) => out[i].rules.push(name),
+            Some(_) => {}
+        }
+    }
+    out
+}
+
+/// Saves the folders as the page shows them: `[{"path", "recursive", "on", "own"}]`.
+#[tauri::command]
+pub fn set_smart_folders(text: String, files: State<'_, DataFiles>) -> Result<(), String> {
+    match json::parse(&text) {
+        Ok(v @ Value::Arr(_)) => write_settings(&files, FOLDERS_KEY, Some(v)),
+        _ => Err("bad request".into()),
+    }
 }
 
 /// The samples whose move still stands (an undone sort teaches nothing).
@@ -87,12 +162,6 @@ fn live<'m>(mem: &'m Memory, store: Option<&Store>) -> Vec<&'m Sample> {
         .iter()
         .filter(|x| !store.is_some_and(|st| st.get(x.id).is_some_and(|e| e.status == Status::Undone)))
         .collect()
-}
-
-/// System and partial files that are never worth sorting.
-fn skip_name(name: &str) -> bool {
-    let n = name.to_lowercase();
-    n.starts_with("~$") || n.starts_with('.') || matches!(n.as_str(), "desktop.ini" | "thumbs.db")
 }
 
 /// The features of a file; its text only if `read_text`.
@@ -134,7 +203,7 @@ fn kind_name(k: Option<Kind>) -> &'static str {
 }
 
 /// Does a rule already do what the hint proposes (same folder, same clue)?
-fn covered(rules: &[org_core::Rule], token: &str, dest: &str) -> bool {
+fn covered(rules: &[Rule], token: &str, dest: &str) -> bool {
     fn has_value(c: &org_core::Condition, v: &str) -> bool {
         match c {
             org_core::Condition::All(x) | org_core::Condition::Any(x) => x.iter().any(|c| has_value(c, v)),
@@ -154,12 +223,47 @@ fn covered(rules: &[org_core::Rule], token: &str, dest: &str) -> bool {
     })
 }
 
-/// The files waiting to be sorted, with up to three folders each, and one rule worth
-/// proposing. `fallback` is the Downloads folder (used until the user picks folders); `limit`
-/// lists fewer files (the Home page shows three).
+/// Folders where FilePilot has already put files, by hand or by rules: with "subfolders" on,
+/// what is inside them is sorted, not waiting.
+fn sorted_places(rules: &[Rule], store: Option<&Store>, samples: &[&Sample]) -> HashSet<String> {
+    let mut out: HashSet<String> = rule_dests(rules).iter().map(|(d, _)| folder_key(d)).collect();
+    out.extend(samples.iter().map(|x| norm_dest(&x.dest)));
+    for e in store.map(|st| st.entries_after(0)).unwrap_or_default() {
+        if e.status == Status::Done && matches!(e.kind, OpKind::Move | OpKind::Copy | OpKind::Extract) {
+            if let Some(d) = &e.dst {
+                out.insert(folder_key(if e.kind == OpKind::Extract { d } else { d.parent().unwrap_or(d) }));
+            }
+        }
+    }
+    out
+}
+
+/// The waiting files, with up to three folders each, the folders they are in, and one rule
+/// worth proposing. `downloads` is the Downloads folder; `limit` lists fewer files (the Home
+/// page shows three).
 #[tauri::command]
-pub async fn unsorted(fallback: String, limit: Option<usize>, files: State<'_, DataFiles>) -> Result<String, String> {
-    let folders = sort_folders(&files, &fallback);
+pub async fn unsorted(
+    downloads: String,
+    limit: Option<usize>,
+    files: State<'_, DataFiles>,
+    gate: State<'_, Gate>,
+) -> Result<String, String> {
+    let brief = limit.is_some();
+    let bundle = disk_rules(&files).unwrap_or_default();
+    let hide = locked(&files, &gate);
+    // While hidden rules are locked, nothing here may tell they exist: their folders and
+    // suggestions are left out (the files they take are still theirs).
+    let open: Vec<Rule> = bundle.rules.iter().filter(|r| !hide || !r.hidden).cloned().collect();
+    let rules: Vec<Rule> = bundle.rules.into_iter().filter(|r| !hide || !r.hidden || (r.enabled && !r.simulate)).collect();
+    let dicts: HashMap<String, org_core::Dictionary> = bundle.dictionaries.into_iter().collect();
+    let places = places(&files, &open, &downloads);
+    let watched: Vec<(usize, WatchedFolder)> = places
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.on)
+        .map(|(i, p)| (i, WatchedFolder { path: p.path.clone(), recursive: p.recursive }))
+        .collect();
+
     let fs = SysFs;
     let mem = read_memory(&files);
     let store = Store::open(&files.db).ok();
@@ -167,78 +271,119 @@ pub async fn unsorted(fallback: String, limit: Option<usize>, files: State<'_, D
     let model = Model::train(samples.iter().copied());
     let now = now_ts();
 
-    let mut found: Vec<(PathBuf, u64, i64)> = Vec::new();
-    // When each file arrived (the later of created and modified), for telling downloads apart.
-    let mut arrived: HashMap<PathBuf, i64> = HashMap::new();
-    let mut missing = Vec::new();
-    for dir in &folders {
-        let Ok(list) = fs.list_dir(dir) else {
-            missing.push(s(&dir.to_string_lossy()));
-            continue;
-        };
-        for e in list {
-            if e.is_dir || org_engine::is_temp_download(&e.path) {
-                continue;
-            }
-            let name = e.path.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
-            if skip_name(&name) {
-                continue;
-            }
-            let Some((st, created)) = e.stat.or_else(|| fs.stat_full(&e.path).ok()) else { continue };
-            if st.modified > now - QUIET_SECS || mem.is_ignored(&e.path.to_string_lossy(), st.size, st.modified) {
-                continue;
-            }
-            arrived.insert(e.path.clone(), created.max(st.modified));
-            found.push((e.path, st.size, st.modified));
-        }
-    }
-    found.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
-    let total = found.len();
-    let versions = version_groups(&fs, &found, &arrived);
-    found.truncate(limit.unwrap_or(MAX_FILES).min(MAX_FILES));
+    // 1. What waits in the folders.
+    let sorted = if places.iter().any(|p| p.on && p.recursive) {
+        sorted_places(&open, store.as_ref(), &samples)
+    } else {
+        HashSet::new()
+    };
+    let started = Instant::now();
+    let list: Vec<WatchedFolder> = watched.iter().map(|(_, w)| w.clone()).collect();
+    let found = scan(&fs, &list, &|d| sorted.contains(&folder_key(d)), &|n| n < MAX_SCAN && started.elapsed() < SCAN_BUDGET);
+    let missing: HashSet<usize> = found.missing.iter().map(|i| watched[*i].0).collect();
+    let capped = found.capped;
+    let mut waiting: Vec<Waiting> = found
+        .files
+        .into_iter()
+        .filter(|f| f.modified <= now - QUIET_SECS && !mem.is_ignored(&f.path.to_string_lossy(), f.size, f.modified))
+        .map(|f| Waiting { source: watched[f.source].0, ..f })
+        .collect();
+    waiting.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path)));
 
+    // 2. What the rules say about them.
+    let budget = if brief { TEXT_BUDGET / 4 } else { TEXT_BUDGET };
+    let processed: Vec<HashSet<PathBuf>> = rules
+        .iter()
+        .map(|r| store.as_ref().and_then(|st| st.processed_paths(r.id).ok()).unwrap_or_default().into_iter().collect())
+        .collect();
+    let cache = org_engine::TextCache::default();
+    let content = org_engine::FsContent::new(&fs, &cache);
+    let judge = Judge {
+        fs: &fs,
+        rules: &rules,
+        dicts: &dicts,
+        content: &content,
+        ctx: &EvalCtx { now, vars: Some(&dicts) },
+        rctx: &RenderCtx::new(now, Tz::At(offset_at), if lang_en(&files) { Lang::En } else { Lang::Ro }, &dicts),
+        done: &|i, p| processed[i].contains(p),
+    };
+    let started = Instant::now();
+    let mut handled: Vec<(String, u32)> = Vec::new();
+    let mut advice: HashMap<PathBuf, (usize, PathBuf)> = HashMap::new();
+    waiting.retain(|f| match judge.verdict(f, started.elapsed() < budget) {
+        Verdict::Free => true,
+        Verdict::Suggested(i, dest) => {
+            advice.insert(f.path.clone(), (i, dest));
+            true
+        }
+        Verdict::Handled(i) => {
+            let r = &rules[i];
+            if !(hide && r.hidden) {
+                match handled.iter_mut().find(|(n, _)| *n == r.name) {
+                    Some(h) => h.1 += 1,
+                    None => handled.push((r.name.clone(), 1)),
+                }
+            }
+            false
+        }
+    });
+    let mut counts = vec![0u32; places.len()];
+    for f in &waiting {
+        counts[f.source] += 1;
+    }
+    let total = waiting.len();
+    let versions = version_groups(&fs, &waiting, !brief);
+    waiting.truncate(limit.unwrap_or(MAX_FILES).min(MAX_FILES));
+
+    // 3. Where they could go.
     let mut is_dir: HashMap<String, bool> = HashMap::new();
     let mut dir_ok = |d: &str| *is_dir.entry(norm_dest(d)).or_insert_with(|| Path::new(d).is_dir());
     let started = Instant::now();
     let mut list = Vec::new();
-    for (path, size, modified) in &found {
-        let read_text = !model.is_empty() && started.elapsed() < TEXT_BUDGET;
-        let tokens = if model.is_empty() { Vec::new() } else { file_features(&fs, path, *size, *modified, read_text) };
-        let here = path.parent().map(|p| norm_dest(&p.to_string_lossy())).unwrap_or_default();
+    for f in &waiting {
+        let path = &f.path;
+        let read_text = !model.is_empty() && started.elapsed() < budget;
+        let tokens = if model.is_empty() { Vec::new() } else { file_features(&fs, path, f.size, f.modified, read_text) };
+        let here = path.parent().map(folder_key).unwrap_or_default();
         let mut usable: HashMap<String, bool> = HashMap::new();
         for (d, _) in model.folders() {
             let ok = norm_dest(&d) != here && dir_ok(&d);
             usable.insert(norm_dest(&d), ok);
         }
-        let sugg = model.suggest(&tokens, 3, &|d: &str| usable.get(&norm_dest(d)).copied().unwrap_or(false));
+        let learned = model.suggest(&tokens, 3, &|d: &str| usable.get(&norm_dest(d)).copied().unwrap_or(false));
+        // The rule's folder first; the same folder learned from the user only confirms it.
+        let mut suggest = Vec::new();
+        let by_rule = advice.get(path).map(|(i, d)| (&rules[*i], d));
+        if let Some((r, d)) = by_rule {
+            let known = learned.iter().find(|x| norm_dest(&x.dest) == folder_key(d));
+            suggest.push(obj(vec![
+                ("dest", s(&d.to_string_lossy())),
+                ("percent", known.map_or(Value::Null, |x| int(x.percent))),
+                ("why", known.map_or(Value::Null, |x| why_json(&x.why))),
+                ("rule", s(&r.name)),
+                ("rule_off", Value::Bool(!r.enabled)),
+            ]));
+        }
+        for x in learned.iter().filter(|x| by_rule.is_none_or(|(_, d)| norm_dest(&x.dest) != folder_key(d))).take(3 - suggest.len()) {
+            suggest.push(obj(vec![("dest", s(&x.dest)), ("percent", int(x.percent)), ("why", why_json(&x.why))]));
+        }
         let site = fs.source_url(path).and_then(|u| u.lines().find_map(org_fs::site_of));
         list.push(obj(vec![
             ("path", s(&path.to_string_lossy())),
             ("name", s(&path.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default())),
             ("dir", s(&path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default())),
-            ("size", int(*size)),
-            ("modified", int(*modified)),
+            ("folder", int(f.source as u64)),
+            ("size", int(f.size)),
+            ("modified", int(f.modified)),
             ("site", site.map_or(Value::Null, |x| s(&x))),
-            (
-                "suggest",
-                Value::Arr(
-                    sugg.iter()
-                        .map(|x| obj(vec![("dest", s(&x.dest)), ("percent", int(x.percent)), ("why", why_json(&x.why))]))
-                        .collect(),
-                ),
-            ),
+            ("suggest", Value::Arr(suggest)),
         ]));
     }
 
-    // One rule at a time, for a folder that exists and that no rule fills that way already.
-    let rules = fs::read_to_string(&files.rules)
-        .ok()
-        .and_then(|t| org_portable::import(&t).ok())
-        .map(|b| b.rules)
-        .unwrap_or_default();
+    // 4. One rule at a time, for a folder that exists and that no rule fills that way already.
     let hint = rule_hints(&mem, &samples)
         .into_iter()
-        .find(|h| dir_ok(&h.dest) && !covered(&rules, &h.token, &h.dest))
+        .find(|h| dir_ok(&h.dest) && !covered(&open, &h.token, &h.dest))
         .map_or(Value::Null, |h| {
             obj(vec![
                 ("token", s(&h.token)),
@@ -250,36 +395,65 @@ pub async fn unsorted(fallback: String, limit: Option<usize>, files: State<'_, D
                 ("folders", Value::Arr(h.folders.iter().map(|f| s(f)).collect())),
             ])
         });
-    let known: Vec<Value> = model.folders().into_iter().filter(|(d, _)| dir_ok(d)).take(8).map(|(d, _)| s(&d)).collect();
+    let known: Vec<String> = model.folders().into_iter().map(|(d, _)| d).filter(|d| dir_ok(d)).take(8).collect();
+    let by_rules: Vec<String> = rule_dests(&open)
+        .into_iter()
+        .filter(|(_, exact)| *exact)
+        .map(|(d, _)| d.to_string_lossy().into_owned())
+        .filter(|d| dir_ok(d) && !known.iter().any(|k| norm_dest(k) == norm_dest(d)))
+        .take(10)
+        .collect();
 
     Ok(json::to_string_pretty(&obj(vec![
-        ("folders", Value::Arr(folders.iter().map(|f| s(&f.to_string_lossy())).collect())),
-        ("missing", Value::Arr(missing)),
+        (
+            "folders",
+            Value::Arr(
+                places
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| {
+                        obj(vec![
+                            ("path", s(&p.path.to_string_lossy())),
+                            ("recursive", Value::Bool(p.recursive)),
+                            ("on", Value::Bool(p.on)),
+                            ("own", Value::Bool(p.own)),
+                            ("downloads", Value::Bool(p.downloads)),
+                            ("rules", Value::Arr(p.rules.iter().map(|r| s(r)).collect())),
+                            ("missing", Value::Bool(missing.contains(&i))),
+                            ("count", int(counts[i])),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
         ("files", Value::Arr(list)),
         ("total", int(total)),
+        ("capped", Value::Bool(capped)),
+        ("handled", Value::Arr(handled.iter().map(|(n, c)| obj(vec![("rule", s(n)), ("count", int(*c))])).collect())),
         ("learned", int(samples.len())),
-        ("known", Value::Arr(known)),
+        ("known", Value::Arr(known.iter().map(|d| s(d)).collect())),
+        ("rule_dests", Value::Arr(by_rules.iter().map(|d| s(d)).collect())),
         ("hint", hint),
         ("versions", versions),
     ])))
 }
 
 /// Older versions of the same installer among the waiting files (all of them, not only the
-/// listed ones). Copies of the newest version count only if their content is the same.
-fn version_groups(fs: &SysFs, found: &[(PathBuf, u64, i64)], arrived: &HashMap<PathBuf, i64>) -> Value {
+/// listed ones). `compare`: tell identical copies apart by reading them.
+fn version_groups(fs: &SysFs, found: &[Waiting], compare: bool) -> Value {
     let listed: Vec<Listed> = found
         .iter()
-        .filter(|(p, ..)| {
-            let ext = p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        .filter(|f| {
+            let ext = f.path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
             org_engine::versions::VERSIONED_EXTENSIONS.contains(&ext.as_str())
         })
-        .map(|(p, size, modified)| Listed {
-            path: p.clone(),
-            size: *size,
+        .map(|f| Listed {
+            path: f.path.clone(),
+            size: f.size,
             // A browser may give a download the server's date; the creation date is when it
             // arrived here. The later of the two is the download's date.
-            modified: arrived.get(p).copied().unwrap_or(*modified).max(*modified),
-            site: fs.source_url(p).and_then(|u| u.lines().find_map(org_fs::site_of)),
+            modified: f.created.max(f.modified),
+            site: fs.source_url(&f.path).and_then(|u| u.lines().find_map(org_fs::site_of)),
         })
         .collect();
     let file = |v: &Versioned, copy: bool| {
@@ -295,9 +469,17 @@ fn version_groups(fs: &SysFs, found: &[(PathBuf, u64, i64)], arrived: &HashMap<P
     };
     let mut out = Vec::new();
     for g in old_versions(&listed) {
-        let same = |c: &Versioned| c.size == g.keep.size && fs.same_content(&g.keep.path, &c.path).unwrap_or(false);
+        let same = |c: &Versioned| {
+            compare && c.size == g.keep.size && c.size <= MAX_COMPARE && fs.same_content(&g.keep.path, &c.path).unwrap_or(false)
+        };
         let remove: Vec<Value> = g.copies.iter().map(|c| file(c, same(c))).chain(g.old.iter().map(|o| file(o, false))).collect();
-        out.push(obj(vec![("name", s(&g.name)), ("keep", file(&g.keep, false)), ("old", Value::Arr(remove))]));
+        let folder = found.iter().find(|f| f.path == g.keep.path).map_or(0, |f| f.source);
+        out.push(obj(vec![
+            ("name", s(&g.name)),
+            ("folder", int(folder as u64)),
+            ("keep", file(&g.keep, false)),
+            ("old", Value::Arr(remove)),
+        ]));
     }
     Value::Arr(out)
 }
@@ -358,70 +540,91 @@ pub async fn trash_old_versions(text: String, files: State<'_, DataFiles>, searc
             }
         }
     }
-    Ok(json::to_string_pretty(&obj(vec![("done", int(done)), ("freed", int(freed)), ("failed", Value::Arr(failed))])))
+    Ok(json::to_string_pretty(&obj(vec![
+        ("run", int(run_id)),
+        ("done", int(done)),
+        ("freed", int(freed)),
+        ("failed", Value::Arr(failed)),
+    ])))
 }
 
-/// Moves a file into `dest` (created if needed; a taken name gets `_2`), journals it and
-/// learns from it.
+/// Moves files into `dest` (created if needed; a taken name gets `_2`), journals them as one
+/// run and learns from each. A file that cannot be moved is reported, the others still move.
 #[tauri::command]
-pub async fn sort_file(
-    path: String,
+pub async fn sort_files(
+    paths: Vec<String>,
     dest: String,
     files: State<'_, DataFiles>,
     search: State<'_, SearchState>,
 ) -> Result<String, String> {
-    let src = PathBuf::from(&path);
     let dest_dir = PathBuf::from(dest.trim());
     if dest.trim().is_empty() || !dest_dir.is_absolute() {
         return Err("bad_dest".into());
     }
     let mut fs = SysFs;
-    let (st, _) = fs.stat_full(&src).map_err(|_| "gone".to_string())?;
-    if src.parent().map(|p| norm_dest(&p.to_string_lossy())) == Some(norm_dest(&dest_dir.to_string_lossy())) {
+    fs.create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
+    let mut store = Store::open(&files.db).map_err(|e| e.to_string())?;
+    let run_id = store.next_run_id();
+    let mut mem = read_memory(&files);
+    let (mut done, mut failed) = (Vec::new(), Vec::new());
+    for path in &paths {
+        match move_one(&mut fs, &mut store, run_id, Path::new(path), &dest_dir) {
+            Ok((sample, target)) => {
+                search.touch([PathBuf::from(path), target]);
+                mem.add(sample);
+                done.push(s(path));
+            }
+            Err(e) => failed.push(obj(vec![("path", s(path)), ("error", s(&e))])),
+        }
+    }
+    // The moves happened; a memory that cannot be written only means fewer samples.
+    let _ = write_memory(&files, &mem);
+    Ok(json::to_string_pretty(&obj(vec![("run", int(run_id)), ("done", Value::Arr(done)), ("failed", Value::Arr(failed))])))
+}
+
+fn move_one(fs: &mut SysFs, store: &mut Store, run_id: u64, src: &Path, dest_dir: &Path) -> Result<(Sample, PathBuf), String> {
+    let (st, _) = fs.stat_full(src).map_err(|_| "gone".to_string())?;
+    if src.parent().map(folder_key) == Some(folder_key(dest_dir)) {
         return Err("same_folder".into());
     }
     let Some(name) = src.file_name() else { return Err("gone".into()) };
     // Read before the move: the features are the file as it waited.
-    let tokens = file_features(&fs, &src, st.size, st.modified, true);
-    fs.create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
-    let target = org_fs::unique_path(&fs, &dest_dir.join(name));
-    let mut store = Store::open(&files.db).map_err(|e| e.to_string())?;
-    let run_id = store.next_run_id();
+    let tokens = file_features(fs, src, st.size, st.modified, true);
+    let target = org_fs::unique_path(fs, &dest_dir.join(name));
     let id = store.begin(NewEntry {
         run_id,
         rule_id: SORT_RULE,
         ts: now_ts(),
         kind: OpKind::Move,
-        src: src.clone(),
+        src: src.to_path_buf(),
         dst: Some(target.clone()),
         size: st.size,
         mtime: st.modified,
     });
-    if let Err(e) = org_fs::move_file(&mut fs, &src, &target) {
+    if let Err(e) = org_fs::move_file(fs, src, &target) {
         store.finish(id, Status::Failed(e.to_string()));
         return Err(e.to_string());
     }
     store.finish(id, Status::Done);
-    search.touch([src.clone(), target.clone()]);
-    let mut mem = read_memory(&files);
-    mem.add(Sample {
+    let sample = Sample {
         id,
         ts: now_ts(),
         dest: dest_dir.to_string_lossy().into_owned(),
         from: src.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
         tokens,
-    });
-    // The move happened; a memory that cannot be written only means one sample less.
-    let _ = write_memory(&files, &mem);
-    Ok(json::to_string_pretty(&obj(vec![("id", int(id)), ("dst", s(&target.to_string_lossy()))])))
+    };
+    Ok((sample, target))
 }
 
-/// "Leave it here": the file is not listed again until it changes.
+/// "Leave it here": the files are not listed again until they change.
 #[tauri::command]
-pub fn ignore_file(path: String, files: State<'_, DataFiles>) -> Result<(), String> {
-    let st = SysFs.metadata(Path::new(&path)).map_err(|_| "gone".to_string())?;
+pub fn ignore_files(paths: Vec<String>, files: State<'_, DataFiles>) -> Result<(), String> {
     let mut mem = read_memory(&files);
-    mem.ignore(&path, st.size, st.modified);
+    for p in &paths {
+        if let Ok(st) = SysFs.metadata(Path::new(p)) {
+            mem.ignore(p, st.size, st.modified);
+        }
+    }
     write_memory(&files, &mem)
 }
 

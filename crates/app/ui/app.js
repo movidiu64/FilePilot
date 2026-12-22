@@ -28,8 +28,9 @@ const S = {
   // Confirmările cerute de „Cere confirmare”.
   // Confirmările: totalul, toate id-urile, pagina afișată.
   pend: { total: 0, ids: [], items: [], offset: 0, page: 0, sort: { key: 'ts', desc: false } },
-  // "To sort": the full list (page), the first three (Home), files being moved.
-  sort: { data: null, loading: false, error: null },
+  // Smart sort: the full list (page) with the folder and view chosen, the ticked files; the
+  // first three (Home); files being moved.
+  sort: { data: null, loading: false, error: null, folder: null, view: 'files', picked: new Set() },
   homeSort: null,
   sortBusy: new Set(),
   // Regulile ascunse: există parolă, e deblocat, câte sunt.
@@ -138,12 +139,13 @@ function moveItem(arr, i, delta) {
   return j;
 }
 
-function toast(msg, isError) {
+/// `action`: { label, run } adds a button (e.g. "Undo"); the message then stays longer.
+function toast(msg, isError, action) {
   const el = document.getElementById('toast');
-  el.textContent = msg;
-  el.className = 'show' + (isError ? ' err' : '');
+  fill(el, msg, action ? h('button', { type: 'button', onclick: () => { el.className = ''; action.run(); } }, action.label) : null);
+  el.className = 'show' + (isError ? ' err' : '') + (action ? ' act' : '');
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => { el.className = ''; }, isError ? 8000 : 3500);
+  toast.t = setTimeout(() => { el.className = ''; }, isError || action ? 8000 : 3500);
 }
 
 /// Întrebare cu mai multe răspunsuri: `choices` = [[valoare, text, clasă], ...]. Esc / clic
@@ -768,7 +770,8 @@ function contextMenu(ev, items) {
   closeVarMenu();
   const el = h('div', { class: 'ctx-menu', role: 'menu' }, items.filter(Boolean).map((it) => it === '-'
     ? h('div', { class: 'ctx-sep', role: 'separator' })
-    : h('button', { type: 'button', class: 'ctx-item' + (it.danger ? ' danger' : ''), role: 'menuitem', disabled: !!it.disabled,
+    : it.head ? h('div', { class: 'ctx-head', role: 'presentation' }, it.head)
+    : h('button', { type: 'button', class: 'ctx-item' + (it.danger ? ' danger' : ''), role: 'menuitem', disabled: !!it.disabled, title: it.title || null,
       onclick: () => { closeCtx(); it.run(); } }, it.label)));
   document.body.append(el);
   // De la tastatură (tasta Meniu, Shift+F10) evenimentul nu are coordonate: lângă element.
@@ -3006,12 +3009,14 @@ function renderSearchTab() {
   return h('div', { class: 'page search-page' }, head, h('section', { id: 'search-results', class: 'card' }));
 }
 
-// ---------- fila De sortat ----------
+// ---------- fila Sortare smart ----------
 /// The last two parts of a folder: `D:\Acte\Facturi\Enel` → `Facturi\Enel`.
 function shortDir(p) {
   const parts = String(p || '').split(/[\\/]/).filter(Boolean);
   return parts.slice(-2).join('\\') || String(p || '');
 }
+/// A folder as a key: lowercase, without the trailing separator.
+const dirKey = (p) => String(p || '').replace(/[\\/]+$/, '').toLowerCase();
 
 /// "from enel.ro", "with „factură” in the name", "with the extension .pdf".
 function clueText(kind, value) {
@@ -3021,26 +3026,40 @@ function clueText(kind, value) {
   return t('clueText', { v: quote(value) });
 }
 
-/// Why a folder is suggested: "6 of 6 files from enel.ro went here".
-function whyText(w) {
-  return t('sortWhy', { k: w.k, files: nFiles(w.m), clue: clueText(w.kind, w.value) });
+/// Why a folder is suggested: the rule that would put the file there, or "6 of 6 files from
+/// enel.ro went here".
+function whyText(x) {
+  if (x.rule) return t(x.rule_off ? 'smartByRuleOff' : 'smartByRuleSim', { rule: quote(x.rule) });
+  return x.why ? t('sortWhy', { k: x.why.k, files: nFiles(x.why.m), clue: clueText(x.why.kind, x.why.value) }) : t('smartSimilar');
 }
+
+/// Sure enough to be grouped under its folder and moved together with others: a rule says so,
+/// or at least two similar files went there (one is only a hint).
+const SURE_PERCENT = 60;
+const sureDest = (f) => { const b = f.suggest[0]; return b && (b.rule || (b.why && b.percent >= SURE_PERCENT)) ? b : null; };
 
 const sortTokens = { page: 0, home: 0 };
 let homeSortAt = 0;
 
-/// The files waiting in the sorting folders. `where`: 'page' (all) or 'home' (three).
+/// The waiting files. `where`: 'page' (all) or 'home' (three).
 async function loadSort(where = 'page') {
   const token = ++sortTokens[where];
   if (where === 'page') { S.sort.loading = true; fillSort(); } else homeSortAt = Date.now();
   let data = null, error = null;
-  try { data = await jsonCmd('unsorted', { fallback: await downloadsDir(), limit: where === 'home' ? 3 : null }); } catch (e) { error = String(e); }
+  try { data = await jsonCmd('unsorted', { downloads: await downloadsDir(), limit: where === 'home' ? 3 : null }); } catch (e) { error = String(e); }
   if (token !== sortTokens[where]) return;
   if (data) S.sortTotal = data.total;
   if (where === 'home') { S.homeSort = data || S.homeSort; fillHomeSort(); }
-  else { S.sort.loading = false; S.sort.data = data; S.sort.error = error; fillSort(); }
+  else {
+    S.sort.loading = false; S.sort.data = data; S.sort.error = error;
+    const there = new Set(data ? data.files.map((f) => f.path) : []);
+    for (const p of S.sort.picked) if (!there.has(p)) S.sort.picked.delete(p);
+    fillSort();
+  }
   fillSortBadge();
 }
+
+const reloadSort = () => { if (S.tab === 'home') loadSort('home'); else if (S.tab === 'sort') loadSort('page'); };
 
 function fillSortBadge() {
   const b = document.getElementById('sort-badge');
@@ -3050,34 +3069,54 @@ function fillSortBadge() {
   b.hidden = !n;
 }
 
-/// Moves the file and refreshes what is shown (the suggestions learn from every move).
-async function sortTo(f, dest) {
-  if (S.sortBusy.has(f.path)) return;
-  S.sortBusy.add(f.path);
+/// Moves files to a folder as one step that can be undone from the message; the suggestions
+/// learn from every file.
+async function sortTo(list, dest) {
+  const todo = list.filter((f) => !S.sortBusy.has(f.path));
+  if (!todo.length) return;
+  for (const f of todo) S.sortBusy.add(f.path);
   refillSort();
   try {
-    await jsonCmd('sort_file', { path: f.path, dest });
-    toast(t('sortedTo', { name: f.name, dir: shortDir(dest) }));
-    dropSorted(f.path);
+    const r = await jsonCmd('sort_files', { paths: todo.map((f) => f.path), dest });
+    dropSorted(new Set([...r.done, ...r.failed.filter((x) => x.error === 'gone').map((x) => x.path)]));
+    if (r.failed.length) {
+      const m = r.failed[0].error;
+      const why = m === 'gone' ? t('sortGone') : m === 'same_folder' ? t('sortSame') : t('sortFailed', { msg: m });
+      toast(todo.length > 1 ? t('smartPartly', { n: r.done.length, f: r.failed.length, why }) : why, true);
+    } else {
+      toast(todo.length > 1 ? t('smartMoved', { files: nFiles(r.done.length), dir: shortDir(dest) }) : t('sortedTo', { name: todo[0].name, dir: shortDir(dest) }),
+        false, undoAction(r.run));
+    }
   } catch (e) {
-    const m = String(e);
-    toast(m === 'gone' ? t('sortGone') : m === 'same_folder' ? t('sortSame') : t('sortFailed', { msg: m }), true);
-    if (m === 'gone') dropSorted(f.path);
+    toast(t('sortFailed', { msg: String(e) }), true);
   } finally {
-    S.sortBusy.delete(f.path);
+    for (const f of todo) S.sortBusy.delete(f.path);
   }
   refillSort();
-  if (S.tab === 'sort') loadSort('page');
-  if (S.tab === 'home') loadSort('home');
+  reloadSort();
 }
 
-function dropSorted(path) {
+/// "Undo" in the message after a move: takes back the whole step.
+function undoAction(run) {
+  return { label: t('undo'), run: async () => {
+    try {
+      const res = await jsonCmd('undo_whole_run', { run, force: false });
+      const ok = res.filter((o) => o.result === 'restored').length;
+      toast(t('restoredRun', { n: ok }), ok < res.length);
+    } catch (e) { toast(String(e), true); }
+    reloadSort();
+  } };
+}
+
+function dropSorted(paths) {
   for (const d of [S.sort.data, S.homeSort]) {
     if (!d) continue;
-    const before = d.files.length;
-    d.files = d.files.filter((x) => x.path !== path);
-    if (d.files.length < before) d.total = Math.max(0, d.total - 1);
+    const gone = d.files.filter((x) => paths.has(x.path));
+    d.files = d.files.filter((x) => !paths.has(x.path));
+    d.total = Math.max(0, d.total - gone.length);
+    for (const f of gone) if (d.folders[f.folder]) d.folders[f.folder].count = Math.max(0, d.folders[f.folder].count - 1);
   }
+  for (const p of paths) S.sort.picked.delete(p);
   if (S.sort.data) S.sortTotal = S.sort.data.total;
   fillSortBadge();
 }
@@ -3087,27 +3126,30 @@ function refillSort() {
   if (S.tab === 'home') fillHomeSort();
 }
 
-async function leaveHere(f) {
-  try {
-    await invoke('ignore_file', { path: f.path });
-    dropSorted(f.path);
-    refillSort();
-    toast(t('sortLeft', { name: f.name }));
-  } catch (e) { toast(String(e) === 'gone' ? t('sortGone') : String(e), true); }
+async function leaveHere(list) {
+  try { await invoke('ignore_files', { paths: list.map((f) => f.path) }); } catch (e) { toast(String(e), true); return; }
+  dropSorted(new Set(list.map((f) => f.path)));
+  refillSort();
+  toast(list.length > 1 ? t('smartLeftMany', { files: nFiles(list.length) }) : t('sortLeft', { name: list[0].name }));
 }
 
-async function pickDest(f) {
+async function pickDest(list) {
   let p = null;
-  try { p = await TAURI.dialog.open({ directory: true, multiple: false, title: t('sortPickDest', { name: f.name }) }); } catch (_) { /* fără dialog */ }
-  if (typeof p === 'string' && p) sortTo(f, p);
+  const title = list.length > 1 ? t('smartPickMany', { files: nFiles(list.length) }) : t('sortPickDest', { name: list[0].name });
+  try { p = await TAURI.dialog.open({ directory: true, multiple: false, title }); } catch (_) { /* fără dialog */ }
+  if (typeof p === 'string' && p) sortTo(list, p);
 }
 
-/// "Other folder…": the folders learned so far, then a folder picker.
-function otherFolder(ev, f, known) {
-  const shown = new Set(f.suggest.map((x) => x.dest.toLowerCase()));
-  const items = (known || []).filter((d) => !shown.has(d.toLowerCase()) && d.toLowerCase() !== String(f.dir).toLowerCase())
-    .map((d) => ({ label: shortDir(d), run: () => sortTo(f, d) }));
-  contextMenu(ev, [...items, items.length ? '-' : null, { label: t('sortBrowse'), run: () => pickDest(f) }]);
+/// "Other folder…": the folders the user's rules and earlier choices use, then a picker.
+function otherFolder(ev, list, data) {
+  const shown = new Set(list.length === 1 ? [...list[0].suggest.map((x) => dirKey(x.dest)), dirKey(list[0].dir)] : []);
+  const items = (dirs) => dirs.filter((d) => !shown.has(dirKey(d))).map((d) => ({ label: shortDir(d), title: d, run: () => sortTo(list, d) }));
+  const used = items(data.known), rules = items(data.rule_dests);
+  contextMenu(ev, [
+    used.length ? { head: t('smartUsedHere') } : null, ...used,
+    rules.length ? { head: t('smartFromRules') } : null, ...rules,
+    used.length || rules.length ? '-' : null,
+    { label: t('sortBrowse'), run: () => pickDest(list) }]);
 }
 
 function sortMenu(ev, f) {
@@ -3116,55 +3158,121 @@ function sortMenu(ev, f) {
     { label: t('ctxReveal'), run: () => reveal(f.path) },
     { label: t('ctxCopyPath'), run: () => copyPath(f.path) },
     '-',
-    { label: t('sortLeave'), run: () => leaveHere(f) },
+    { label: t('smartRuleFor'), run: () => ruleFromFile(f) },
+    { label: t('sortLeave'), run: () => leaveHere([f]) },
   ]);
 }
 
-function sortRow(f, known) {
-  const busy = S.sortBusy.has(f.path);
-  const best = f.suggest[0];
-  const meta = [fmtBytes(f.size), relTime(f.modified), f.site ? t('sortFrom', { site: f.site }) : null].filter(Boolean).join(' · ');
-  return h('div', { class: 'sort-row' + (busy ? ' busy' : ''), oncontextmenu: (ev) => sortMenu(ev, f), ondblclick: () => openFile(f.path) },
-    h('div', { class: 'pmain' },
-      h('span', { class: 'ell sname', title: f.path }, f.name),
-      h('span', { class: 'muted small ell' }, meta),
-      best && best.why ? h('span', { class: 'small ell why' }, whyText(best.why)) : null),
-    h('div', { class: 'row wrap sugg-box' },
-      f.suggest.map((x, i) => h('button', { type: 'button', class: 'btn small sugg' + (i === 0 ? ' primary' : ''), disabled: busy,
-        title: t('sortMoveTo', { path: x.dest }), onclick: () => sortTo(f, x.dest) },
-        icon('folder'), h('span', { class: 'ell' }, shortDir(x.dest)), h('span', { class: 'pct' }, x.percent + '%'))),
-      h('button', { type: 'button', class: 'btn small', disabled: busy, onclick: (ev) => otherFolder(ev, f, known) },
-        f.suggest.length ? t('sortOther') : t('sortChoose')),
-      iconBtn('x', t('sortLeave'), () => leaveHere(f), busy)));
+/// The type of a file as a small label (PDF, JPG…).
+function extTag(name) {
+  const m = /\.([^.\\/]{1,5})$/.exec(name);
+  return h('span', { class: 'ext-tag', 'aria-hidden': 'true' }, m ? m[1].toUpperCase() : '—');
 }
 
-/// A rule from the user's own choices, ready in the editor (not saved yet).
-async function ruleFromHint(hint) {
-  const cond = hint.kind === 'site' ? { type: 'text', field: 'source', op: 'contains', value: hint.value }
-    : hint.kind === 'ext' ? { type: 'text', field: 'extension', op: 'is', value: hint.value }
-      : { type: 'text', field: 'name', op: 'contains', value: hint.value };
-  const r = { name: uniqueRuleName(t('hintRuleName', { clue: hint.kind === 'ext' ? '.' + hint.value : hint.value, dest: lastSeg(hint.dest) })),
-    enabled: true, hidden: false, continue_after_move: false, simulate: false,
-    folders: hint.folders.map((p) => ({ path: p, recursive: false })),
-    condition: { type: 'all', items: [cond] },
-    actions: [{ type: 'move', dest: hint.dest, conflict: 'rename', keep_structure: false, remove_empty: false }] };
-  invoke('dismiss_hint', { token: hint.token, dest: hint.dest }).catch(() => {});
-  if (S.sort.data) S.sort.data.hint = null;
-  if (S.homeSort) S.homeSort.hint = null;
+/// One waiting file. `grouped`: it stands under its folder, so the button only says "Move"
+/// (none for the `only` file of a group: the group's button does it).
+/// `pick`: with a checkbox (the page, not Home).
+function sortRow(f, data, { grouped = false, only = false, pick = false } = {}) {
+  const busy = S.sortBusy.has(f.path);
+  const best = f.suggest[0];
+  const root = data.folders[f.folder];
+  const sub = root && dirKey(f.dir) !== dirKey(root.path) ? String(f.dir).slice(root.path.replace(/[\\/]+$/, '').length + 1) : '';
+  const meta = [sub ? t('smartIn', { dir: sub }) : null, fmtBytes(f.size), relTime(f.modified), f.site ? t('sortFrom', { site: f.site }) : null].filter(Boolean).join(' · ');
+  const dest = (x, cls, label) => h('button', { type: 'button', class: 'btn small sugg ' + cls, disabled: busy,
+    title: t('sortMoveTo', { path: x.dest }), onclick: () => sortTo([f], x.dest) }, label || [icon('folder'), h('span', { class: 'ell' }, shortDir(x.dest))]);
+  return h('div', { class: 'sort-row' + (pick ? ' pick' : '') + (busy ? ' busy' : '') + (S.sort.picked.has(f.path) && pick ? ' on' : ''),
+    oncontextmenu: (ev) => sortMenu(ev, f), ondblclick: (ev) => { if (!ev.target.closest('button, input')) openFile(f.path); } },
+    pick ? h('input', { type: 'checkbox', checked: S.sort.picked.has(f.path), 'aria-label': t('smartPick', { name: f.name }),
+      onchange: (ev) => { if (ev.target.checked) S.sort.picked.add(f.path); else S.sort.picked.delete(f.path); fillSort(); } }) : null,
+    extTag(f.name),
+    h('div', { class: 'pmain' },
+      h('span', { class: 'ell sname', title: f.path }, f.name),
+      h('span', { class: 'muted small ell', title: meta }, meta)),
+    h('span', { class: 'small why ell', title: best ? whyText(best) : '' }, best ? whyText(best) : h('span', { class: 'muted' }, t('smartNoIdea'))),
+    h('div', { class: 'row sugg-box' },
+      only ? null : grouped ? dest(best, '', t('smartMove')) : f.suggest.map((x, i) => dest(x, i === 0 && sureDest(f) ? 'primary' : '')),
+      h('button', { type: 'button', class: 'btn small', disabled: busy, onclick: (ev) => otherFolder(ev, [f], data) },
+        f.suggest.length ? t('sortOther') : t('sortChoose')),
+      h('button', { type: 'button', class: 'ibtn dots', title: t('moreActions'), 'aria-label': t('moreActions'), 'aria-haspopup': 'menu', onclick: (ev) => sortMenu(ev, f) }, '⋯'),
+      iconBtn('x', t('sortLeave'), () => leaveHere([f]), busy)));
+}
+
+// --- legătura cu regulile ---
+const hintCond = (kind, value) => (kind === 'site' ? { type: 'text', field: 'source', op: 'contains', value }
+  : kind === 'ext' ? { type: 'text', field: 'extension', op: 'is', value }
+    : { type: 'text', field: 'name', op: 'contains', value });
+
+/// Puts a rule in the editor (not saved yet).
+function editNewRule(name, folders, cond, dest) {
+  const r = { name: uniqueRuleName(name), enabled: true, hidden: false, continue_after_move: false, simulate: false,
+    folders, condition: { type: 'all', items: [cond] },
+    actions: [{ type: 'move', dest, conflict: 'rename', keep_structure: false, remove_empty: false }] };
   r.enabled = !firstError(r);
   S.doc.rules.push(r);
-  S.sel = S.doc.rules.length - 1;
+  openEdited(S.doc.rules.length - 1);
+}
+
+function openEdited(i) {
+  S.sel = i;
   S.pv.data = null;
   markDirty();
   setTab('rules');
   toast(t('hintMade'));
 }
 
-async function dismissHint(hint) {
-  try { await invoke('dismiss_hint', { token: hint.token, dest: hint.dest }); } catch (e) { toast(String(e), true); return; }
+function hintDone(hint) {
   if (S.sort.data) S.sort.data.hint = null;
   if (S.homeSort) S.homeSort.hint = null;
+  return invoke('dismiss_hint', { token: hint.token, dest: hint.dest });
+}
+
+/// A new rule from the user's own choices.
+function ruleFromHint(hint) {
+  hintDone(hint).catch(() => {});
+  editNewRule(t('hintRuleName', { clue: hint.kind === 'ext' ? '.' + hint.value : hint.value, dest: lastSeg(hint.dest) }),
+    hint.folders.map((p) => ({ path: p, recursive: false })), hintCond(hint.kind, hint.value), hint.dest);
+}
+
+/// The rule that already moves files to the hint's folder and watches where they came from.
+function ruleForHint(hint) {
+  const sees = (r, dir) => r.folders.some((w) => dirKey(w.path) === dirKey(dir) || (w.recursive && dirKey(dir).startsWith(dirKey(w.path) + '\\')));
+  return S.doc.rules.findIndex((r) => r.condition.type !== 'all_files' && r.actions.some((a) => a.type === 'move' && dirKey(a.dest) === dirKey(hint.dest))
+    && hint.folders.every((d) => sees(r, d)));
+}
+
+/// Adds the clue to that rule: its files, or the ones with the clue.
+function addToRule(i, hint) {
+  const r = S.doc.rules[i];
+  const cond = hintCond(hint.kind, hint.value), root = r.condition;
+  const before = JSON.stringify(root);
+  if (root.type === 'any') root.items.push(cond);
+  else r.condition = { type: 'any', items: root.items.length === 1 ? [root.items[0], cond] : [root, cond] };
+  if (r.enabled && firstError(r)) { r.condition = JSON.parse(before); ruleFromHint(hint); return; }
+  hintDone(hint).catch(() => {});
+  openEdited(i);
+}
+
+/// "Make a rule for files like this": the file's best clue, the suggested folder if any.
+function ruleFromFile(f) {
+  const ext = (/\.([^.\\/]+)$/.exec(f.name) || [])[1] || '';
+  const [kind, value] = f.site ? ['site', f.site] : ['ext', ext.toLowerCase()];
+  const dest = f.suggest[0] ? f.suggest[0].dest : '';
+  editNewRule(t('hintRuleName', { clue: kind === 'ext' ? '.' + value : value, dest: dest ? lastSeg(dest) : '…' }),
+    [{ path: f.dir, recursive: false }], hintCond(kind, value), dest);
+}
+
+async function dismissHint(hint) {
+  try { await hintDone(hint); } catch (e) { toast(String(e), true); return; }
   refillSort();
+}
+
+function hintButtons(hint, small) {
+  const cls = small ? 'btn small' : 'btn';
+  const i = ruleForHint(hint);
+  return [
+    i >= 0 ? h('button', { type: 'button', class: cls + ' primary', onclick: () => addToRule(i, hint) }, t('hintAdd', { rule: quote(S.doc.rules[i].name) })) : null,
+    h('button', { type: 'button', class: cls + (i >= 0 ? '' : ' primary'), onclick: () => ruleFromHint(hint) }, i >= 0 ? t('hintNew') : t('hintCreate')),
+    h('button', { type: 'button', class: cls, onclick: () => dismissHint(hint) }, t('hintNo'))];
 }
 
 function hintCard(hint) {
@@ -3172,81 +3280,101 @@ function hintCard(hint) {
     h('div', { class: 'cbody' },
       h('strong', {}, t('hintTitle')),
       h('p', {}, t('hintBody', { k: hint.k, files: nFiles(hint.m), clue: clueText(hint.kind, hint.value), dest: quote(shortDir(hint.dest)) })),
-      h('div', { class: 'row wrap' },
-        h('button', { type: 'button', class: 'btn primary', onclick: () => ruleFromHint(hint) }, t('hintCreate')),
-        h('button', { type: 'button', class: 'btn', onclick: () => dismissHint(hint) }, t('hintNo')))));
+      h('div', { class: 'row wrap' }, hintButtons(hint))));
 }
+
+// --- versiuni vechi ---
+const oldCount = (groups) => groups.reduce((a, g) => a + g.old.length, 0);
+const oldBytes = (groups) => groups.reduce((a, g) => a + g.old.reduce((b, f) => b + f.size, 0), 0);
 
 /// Older versions of the same installers: keep the newest, the rest can go to the Recycle Bin.
 async function trashOld(groups) {
-  const n = groups.reduce((a, g) => a + g.old.length, 0);
-  const bytes = groups.reduce((a, g) => a + g.old.reduce((b, f) => b + f.size, 0), 0);
-  if (!await confirmModal(t('oldAsk', { files: nFiles(n), size: fmtBytes(bytes) }), t('oldTrash'))) return;
+  if (!await confirmModal(t('oldAsk', { files: nFiles(oldCount(groups)), size: fmtBytes(oldBytes(groups)) }), t('oldTrash'))) return;
   let r;
   try { r = await jsonCmd('trash_old_versions', { text: JSON.stringify(groups.map((g) => ({ keep: g.keep.path, remove: g.old.map((f) => f.path) }))) }); }
   catch (e) { toast(String(e), true); return; }
-  toast(r.failed.length ? t('oldPartly', { n: r.done, f: r.failed.length }) : t('oldDone', { files: nFiles(r.done), size: fmtBytes(r.freed) }), !!r.failed.length);
-  loadSort('page');
-  if (S.tab === 'home') loadSort('home');
+  if (r.failed.length) toast(t('oldPartly', { n: r.done, f: r.failed.length }), true);
+  else toast(t('oldDone', { files: nFiles(r.done), size: fmtBytes(r.freed) }), false, undoAction(r.run));
+  reloadSort();
 }
 
 async function keepOld(g) {
-  for (const f of g.old) { try { await invoke('ignore_file', { path: f.path }); } catch (_) { /* gone */ } }
+  try { await invoke('ignore_files', { paths: g.old.map((f) => f.path) }); } catch (e) { toast(String(e), true); return; }
   toast(t('oldKept', { name: g.name }));
-  loadSort(S.tab === 'home' ? 'home' : 'page');
+  reloadSort();
 }
 
 function oldVersionsCard(groups) {
-  const n = groups.reduce((a, g) => a + g.old.length, 0);
-  const bytes = groups.reduce((a, g) => a + g.old.reduce((b, f) => b + f.size, 0), 0);
   const day = (ts) => fmtDate(ts, 'ZZ.LL.AAAA');
   // Same name and version: an identical copy, or an earlier download (by its date).
-  const ver = (f, g) => (f.copy ? t('oldCopy') : f.version === g.keep.version ? t('oldFrom', { d: day(f.modified) }) : f.version || f.name);
+  const ver = (f, g) => (f.copy ? t('oldCopy') : f.version === g.keep.version ? day(f.modified) : f.version || f.name);
   return h('section', { class: 'card old-card' },
-    h('div', { class: 'ch' }, h('span', {}, t('oldTitle', { files: nFiles(n), size: fmtBytes(bytes) })),
-      h('button', { type: 'button', class: 'btn small primary trash-all', onclick: () => trashOld(groups) }, icon('trash'), t('oldTrashAll'))),
+    h('div', { class: 'ch' }, h('span', {}, t('oldTitle', { files: nFiles(oldCount(groups)), size: fmtBytes(oldBytes(groups)) })),
+      h('button', { type: 'button', class: 'btn small danger trash-all', onclick: () => trashOld(groups) }, icon('trash'), t('oldTrashAll'))),
     groups.map((g) => h('div', { class: 'old-row' },
-      h('div', { class: 'pmain' },
-        h('span', { class: 'ell', title: g.keep.path }, h('strong', {}, g.name), ' · ',
-          g.keep.version ? t('oldKeep', { v: g.keep.version }) : t('oldKeepDate', { name: g.keep.name, d: day(g.keep.modified) })),
-        h('span', { class: 'muted small ell', title: g.old.map((f) => f.path).join('\n') },
-          t('oldList', { list: g.old.map((f) => ver(f, g)).join(', '), size: fmtBytes(g.old.reduce((b, f) => b + f.size, 0)) }))),
+      h('strong', { class: 'ell', title: g.name }, g.name),
+      h('div', { class: 'row wrap vers' },
+        h('span', { class: 'chip ok', title: g.keep.path }, t('oldKeep', { v: g.keep.version || day(g.keep.modified) })),
+        g.old.map((f) => h('span', { class: 'chip gone', title: f.path }, ver(f, g)))),
+      h('span', { class: 'muted small num' }, fmtBytes(oldBytes([g]))),
       h('div', { class: 'row' },
-        h('button', { type: 'button', class: 'btn small trash-one', onclick: () => trashOld([g]) }, t('oldTrash')),
+        h('button', { type: 'button', class: 'btn small trash-one', onclick: () => trashOld([g]) }, icon('trash'), t('oldTrash')),
         h('button', { type: 'button', class: 'btn small', title: t('oldKeepAllHelp'), onclick: () => keepOld(g) }, t('oldKeepAll'))))));
 }
 
-/// The sorting folders: Downloads until the user chooses others.
-async function editSortFolders() {
-  const cur = ((S.sort.data && S.sort.data.folders) || []).slice();
-  const root = document.getElementById('modal-root');
-  const done = async (save) => {
-    root.replaceChildren();
-    window.removeEventListener('keydown', onKey, true);
-    if (!save) return;
-    try { await invoke('set_sort_folders', { paths: cur }); } catch (e) { toast(String(e), true); return; }
-    loadSort('page');
-  };
-  const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); done(false); } };
-  window.addEventListener('keydown', onKey, true);
-  const draw = () => fill(root, h('div', { class: 'overlay', onclick: (e) => { if (e.target === e.currentTarget) done(false); } },
-    h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('sortFoldersTitle') },
-      h('h2', {}, t('sortFoldersTitle')),
-      h('p', { class: 'hint' }, t('sortFoldersHelp')),
-      cur.length ? h('div', { class: 'col sort-folders' }, cur.map((p, i) => h('div', { class: 'row' },
-        h('span', { class: 'mono ell grow', title: p }, p),
-        iconBtn('x', t('removeFolder'), () => { cur.splice(i, 1); draw(); }))))
-        : h('p', { class: 'muted' }, t('sortNoFolders')),
-      h('div', { class: 'row between' },
-        h('button', { type: 'button', class: 'btn', onclick: async () => {
-          let p = null;
-          try { p = await TAURI.dialog.open({ directory: true, multiple: false, title: t('pickFolder') }); } catch (_) { /* fără dialog */ }
-          if (typeof p === 'string' && p && !cur.some((x) => x.toLowerCase() === p.toLowerCase())) { cur.push(p); draw(); }
-        } }, icon('plus'), t('addFolder')),
-        h('div', { class: 'row' },
-          h('button', { type: 'button', class: 'btn', onclick: () => done(false) }, t('cancel')),
-          h('button', { id: 'sort-folders-save', type: 'button', class: 'btn primary', onclick: () => done(true) }, t('save')))))));
-  draw();
+// --- folderele (stânga) ---
+async function saveSmartFolders(change) {
+  const d = S.sort.data;
+  const list = d.folders.map((f) => ({ path: f.path, recursive: f.recursive, on: f.on, own: f.own }));
+  change(list);
+  try { await invoke('set_smart_folders', { text: JSON.stringify(list) }); } catch (e) { toast(String(e), true); }
+  loadSort('page');
+}
+
+async function addSmartFolder() {
+  let p = null;
+  try { p = await TAURI.dialog.open({ directory: true, multiple: false, title: t('pickFolder') }); } catch (_) { /* fără dialog */ }
+  if (typeof p !== 'string' || !p) return;
+  saveSmartFolders((list) => {
+    const same = list.find((x) => dirKey(x.path) === dirKey(p));
+    if (same) same.on = true; else list.push({ path: p, recursive: false, on: true, own: true });
+  });
+}
+
+function smartFolder(f, i) {
+  const sel = S.sort.folder === dirKey(f.path);
+  const from = f.rules.length ? t('smartFolderRules', { rules: f.rules.map(quote).join(', ') }) : f.own ? t('smartFolderOwn') : t('smartFolderDl');
+  return h('div', { class: 'rule-row smart-folder' + (sel ? ' sel' : '') + (f.on ? '' : ' off') },
+    h('button', { type: 'button', class: 'rule-item' + (sel ? ' sel' : ''), 'aria-pressed': String(sel), title: f.path, disabled: !f.on,
+      onclick: () => { S.sort.folder = sel ? null : dirKey(f.path); fillSort(); } },
+      h('span', { class: 'row fname' }, icon('folder'), h('span', { class: 'rname ell' }, lastSeg(f.path) || f.path),
+        f.on ? h('span', { class: 'cnt' }, fmtN(f.count)) : null),
+      h('span', { class: 'muted small ell', title: from }, from),
+      f.on && f.missing ? h('span', { class: 'small bad-text' }, t('smartMissing')) : null),
+    h('div', { class: 'row wrap folder-opts' },
+      f.on ? h('label', { class: 'row chk small', title: t('smartSubsHelp') },
+        h('input', { type: 'checkbox', checked: f.recursive, onchange: (e) => saveSmartFolders((l) => { l[i].recursive = e.target.checked; }) }), t('smartSubs')) : h('span', { class: 'muted small' }, t('smartOff')),
+      h('span', { class: 'grow' }),
+      f.own ? h('button', { type: 'button', class: 'btn small link-btn', onclick: () => saveSmartFolders((l) => { l.splice(i, 1); }) }, t('smartRemove'))
+        : h('button', { type: 'button', class: 'btn small link-btn', onclick: () => saveSmartFolders((l) => { l[i].on = !f.on; }) }, f.on ? t('smartTurnOff') : t('smartTurnOn'))));
+}
+
+function fillSmartSide(data) {
+  const side = document.getElementById('smart-side');
+  if (!side) return;
+  const y = side.scrollTop;
+  const all = data.folders.reduce((a, f) => a + f.count, 0);
+  fill(side,
+    h('div', { class: 'side-head' }, h('span', {}, t('smartFolders')), info(t('smartFolders'), t('smartFoldersHelp'))),
+    h('button', { type: 'button', class: 'rule-item all' + (S.sort.folder ? '' : ' sel'), 'aria-pressed': String(!S.sort.folder), onclick: () => { S.sort.folder = null; fillSort(); } },
+      h('span', { class: 'row fname' }, h('span', { class: 'rname' }, t('smartAllFolders')), h('span', { class: 'cnt' }, fmtN(all)))),
+    data.folders.map(smartFolder),
+    h('button', { type: 'button', class: 'btn add', onclick: addSmartFolder }, icon('plus'), t('addFolder')),
+    h('span', { class: 'grow' }),
+    h('div', { class: 'side-foot small muted' },
+      h('span', {}, data.learned ? t('smartLearned', { files: nFiles(data.learned) }) : t('smartLearnedNone')),
+      data.learned ? h('button', { type: 'button', class: 'btn small link-btn', onclick: forgetLearning }, t('sortForget')) : null));
+  side.scrollTop = y;
 }
 
 async function forgetLearning() {
@@ -3256,50 +3384,103 @@ async function forgetLearning() {
   loadSort('page');
 }
 
+// --- lista (dreapta) ---
+/// The files that go to the same folder, moved with one click.
+function destGroup(best, files, data) {
+  const picked = files.filter((f) => S.sort.picked.has(f.path)).length;
+  const all = h('input', { type: 'checkbox', checked: picked === files.length, 'aria-label': t('smartPickAll', { dir: shortDir(best.dest) }),
+    onchange: (e) => { for (const f of files) { if (e.target.checked) S.sort.picked.add(f.path); else S.sort.picked.delete(f.path); } fillSort(); } });
+  all.indeterminate = picked > 0 && picked < files.length;
+  const ri = best.rule ? S.doc.rules.findIndex((r) => r.name === best.rule) : -1;
+  return h('section', { class: 'card dest-card' },
+    h('div', { class: 'ch' },
+      h('div', { class: 'row dest-name' }, all, placeLink(best.dest, shortDir(best.dest), '', best.dest), h('span', { class: 'muted' }, nFiles(files.length)),
+        ri >= 0 ? h('button', { type: 'button', class: 'chip', title: t('smartOpenRule'), onclick: () => openRule(ri) }, t('smartRule', { rule: best.rule })) : null),
+      h('button', { type: 'button', class: 'btn small primary move-all', onclick: () => sortTo(files, best.dest) }, files.length > 1 ? t('smartMoveAll', { n: files.length }) : t('smartMoveOne'))),
+    files.map((f) => sortRow(f, data, { grouped: true, only: files.length === 1, pick: true })));
+}
+
+function smartFiles(data, files) {
+  const groups = new Map(), rest = [];
+  for (const f of files) {
+    const b = sureDest(f);
+    if (!b) { rest.push(f); continue; }
+    const k = dirKey(b.dest);
+    if (!groups.has(k)) groups.set(k, [b, []]);
+    groups.get(k)[1].push(f);
+  }
+  const sorted = [...groups.values()].sort((a, b) => b[1].length - a[1].length || a[0].dest.localeCompare(b[0].dest));
+  return [
+    sorted.map(([b, list]) => destGroup(b, list, data)),
+    rest.length ? h('section', { class: 'card rest-card' },
+      h('div', { class: 'ch' }, h('div', { class: 'row' }, h('span', {}, t('smartRest')), h('span', { class: 'muted' }, nFiles(rest.length))),
+        h('span', { class: 'muted' }, t('smartRestHelp'))),
+      rest.map((f) => sortRow(f, data, { pick: true }))) : null];
+}
+
+/// Shown until the first file is sorted here: what the page does, in three steps.
+function smartIntro() {
+  const step = (n, a, b) => h('div', { class: 'how' }, h('span', { class: 'num-badge' }, n), h('div', { class: 'pmain' }, h('strong', {}, a), h('span', { class: 'muted small' }, b)));
+  return h('section', { class: 'card how-card' }, step(1, t('smartHow1'), t('smartHow1b')), step(2, t('smartHow2'), t('smartHow2b')), step(3, t('smartHow3'), t('smartHow3b')));
+}
+
+function pickBar(data) {
+  const list = data.files.filter((f) => S.sort.picked.has(f.path));
+  if (!list.length) return null;
+  return h('div', { class: 'pick-bar', role: 'toolbar', 'aria-label': t('smartPicked', { files: nFiles(list.length) }) },
+    h('strong', {}, t('smartPicked', { files: nFiles(list.length) })), h('span', { class: 'muted' }, fmtBytes(list.reduce((a, f) => a + f.size, 0))), h('span', { class: 'grow' }),
+    h('button', { type: 'button', class: 'btn primary', onclick: (ev) => otherFolder(ev, list, data) }, icon('folder'), t('smartMoveTo')),
+    h('button', { type: 'button', class: 'btn', onclick: () => leaveHere(list) }, t('smartLeaveMany')),
+    h('button', { type: 'button', class: 'btn', onclick: () => { S.sort.picked.clear(); fillSort(); } }, t('smartPickNone')));
+}
+
 function fillSort() {
   const box = document.getElementById('sort-body');
   if (!box) return;
   const { data, loading, error } = S.sort;
+  const y = box.scrollTop;
   box.classList.toggle('stale', loading && !!data);
-  const head = document.getElementById('sort-head');
-  if (head) fill(head, sortHeadBody(data));
-  if (error) { fill(box, h('section', { class: 'card' }, h('p', { class: 'warn pad' }, t('previewError', { msg: error })))); return; }
-  if (!data) { fill(box, h('section', { class: 'card' }, h('p', { class: 'muted pad' }, t('loadingHome')))); return; }
-  const rows = data.files.map((f) => sortRow(f, data.known));
-  const empty = !data.folders.length ? t('sortNoFolders') : t('sortEmpty');
+  if (!data) {
+    fill(box, error ? h('p', { class: 'warn pad' }, t('previewError', { msg: error })) : h('p', { class: 'muted pad' }, t('loadingHome')));
+    return;
+  }
+  if (S.sort.folder && !data.folders.some((f) => f.on && dirKey(f.path) === S.sort.folder)) S.sort.folder = null;
+  fillSmartSide(data);
+  const at = S.sort.folder ? data.folders.findIndex((f) => dirKey(f.path) === S.sort.folder) : -1;
+  const inFolder = (x) => at < 0 || x.folder === at;
+  const files = data.files.filter(inFolder), versions = data.versions.filter(inFolder);
+  const total = at < 0 ? data.total : data.folders[at].count;
+  const view = versions.length || S.sort.view !== 'old' ? S.sort.view : 'files';
+  const tab = (k, label, n, extra) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view === k), class: view === k ? 'on' : '', onclick: () => { S.sort.view = k; fillSort(); } },
+    label, h('span', { class: 'cnt' }, fmtN(n)), extra ? h('span', { class: 'muted' }, extra) : null);
+  const handled = data.handled.reduce((a, x) => a + x.count, 0);
+  const on = data.folders.some((f) => f.on);
   fill(box,
-    data.hint ? hintCard(data.hint) : null,
-    data.versions && data.versions.length ? oldVersionsCard(data.versions) : null,
-    h('section', { class: 'card sort-card' },
-      data.missing.length ? h('p', { class: 'warn pad' }, t('homeUnavailable', { list: data.missing.join(', ') })) : null,
-      !data.learned && rows.length ? h('p', { class: 'muted pad sort-intro' }, t('sortFirstTime')) : null,
-      rows.length ? h('div', { class: 'sort-list' }, rows,
-        data.total > data.files.length ? h('p', { class: 'muted small pad' }, t('searchTop', { n: fmtN(data.files.length), total: fmtN(data.total) })) : null)
-        : h('p', { class: 'muted pad' }, empty)));
-}
-
-function sortHeadBody(data) {
-  const folders = (data && data.folders) || [];
-  const learned = data ? data.learned : 0;
-  return [
-    h('div', { class: 'row wrap sort-where' },
-      h('span', { class: 'muted' }, t('sortWhere')),
-      folders.map((p) => placeLink(p, lastSeg(p) || p, 'small', p)),
-      h('button', { type: 'button', class: 'btn small', onclick: editSortFolders }, t('sortFolders')),
+    h('div', { class: 'row wrap smart-bar' },
+      h('div', { class: 'seg smart-tabs', role: 'tablist' }, tab('files', t('smartTabFiles'), total),
+        versions.length ? tab('old', t('smartTabOld'), oldCount(versions), fmtBytes(oldBytes(versions))) : null),
+      handled ? h('span', { class: 'muted small handled' }, t('smartHandled', { files: nFiles(handled), rules: data.handled.map((x) => `${x.rule} (${x.count})`).join(', ') }),
+        h('button', { type: 'button', class: 'btn small link-btn', onclick: () => setTab('rules') }, t('smartSeeRules'))) : null,
       h('span', { class: 'grow' }),
-      h('button', { type: 'button', class: 'btn small', onclick: () => loadSort('page') }, t('searchRefresh'))),
-    h('p', { class: 'hint' }, learned ? t('sortLearned', { files: nFiles(learned) }) : t('sortHelp'),
-      learned ? h('button', { type: 'button', class: 'btn small link-btn', onclick: forgetLearning }, t('sortForget')) : null),
-  ];
+      h('button', { type: 'button', class: 'btn small', disabled: loading, onclick: () => loadSort('page') }, icon('refresh'), t('searchRefresh'))),
+    data.capped ? h('p', { class: 'warn' }, t('smartCapped')) : null,
+    view === 'old' ? oldVersionsCard(versions) : [
+      data.hint ? hintCard(data.hint) : null,
+      !data.learned && files.length ? smartIntro() : null,
+      files.length ? smartFiles(data, files) : h('section', { class: 'card empty-card' },
+        h('strong', {}, on ? t('smartEmpty') : t('smartNoFolders')), h('p', { class: 'muted' }, on ? t('smartEmptyHelp') : t('smartNoFoldersHelp'))),
+      data.total > data.files.length ? h('p', { class: 'muted small' }, t('searchTop', { n: fmtN(data.files.length), total: fmtN(data.total) })) : null,
+      pickBar(data)]);
+  box.scrollTop = y;
 }
 
 function renderSortTab() {
-  return h('div', { class: 'page sort-page' },
-    h('section', { class: 'card' }, h('div', { id: 'sort-head', class: 'cbody' }, sortHeadBody(S.sort.data))),
-    h('div', { id: 'sort-body', class: 'col sort-body' }));
+  return h('div', { class: 'rules-layout smart' },
+    h('aside', { id: 'smart-side', class: 'rules-list', 'aria-label': t('smartFolders') }),
+    h('main', { id: 'sort-body', class: 'editor' }));
 }
 
-/// Home: the first three files to sort, when there are any.
+/// Home: the first three waiting files, the old versions and the proposed rule.
 function fillHomeSort() {
   const box = document.getElementById('home-sort');
   if (!box) return;
@@ -3307,16 +3488,12 @@ function fillHomeSort() {
   if (!d || !d.files.length) { fill(box); return; }
   fill(box, h('section', { class: 'card' },
     h('div', { class: 'ch' }, h('span', {}, t('sortHomeTitle', { files: nFiles(d.total) })),
-      h('button', { type: 'button', class: 'btn small', onclick: () => setTab('sort') }, t('sortSeeAll'))),
-    d.versions && d.versions.length ? h('div', { class: 'hint-line' },
-      h('span', {}, t('oldShort', { files: nFiles(d.versions.reduce((a, g) => a + g.old.length, 0)),
-        size: fmtBytes(d.versions.reduce((a, g) => a + g.old.reduce((b, f) => b + f.size, 0), 0)), list: d.versions.map((g) => g.name).slice(0, 4).join(', ') })),
-      h('button', { type: 'button', class: 'btn small primary', onclick: () => trashOld(d.versions) }, t('oldTrashAll')),
-      h('button', { type: 'button', class: 'btn small', onclick: () => setTab('sort') }, t('oldSee'))) : null,
-    d.hint ? h('div', { class: 'hint-line' }, h('span', {}, t('hintShort', { clue: clueText(d.hint.kind, d.hint.value), dest: quote(shortDir(d.hint.dest)) })),
-      h('button', { type: 'button', class: 'btn small primary', onclick: () => ruleFromHint(d.hint) }, t('hintCreate')),
-      h('button', { type: 'button', class: 'btn small', onclick: () => dismissHint(d.hint) }, t('hintNo'))) : null,
-    h('div', { class: 'sort-list' }, d.files.map((f) => sortRow(f, d.known)))));
+      h('button', { type: 'button', class: 'btn small', onclick: () => { S.sort.view = 'files'; setTab('sort'); } }, t('sortSeeAll'))),
+    d.versions.length ? h('div', { class: 'hint-line' },
+      h('span', {}, t('oldShort', { files: nFiles(oldCount(d.versions)), size: fmtBytes(oldBytes(d.versions)), list: d.versions.map((g) => g.name).slice(0, 4).join(', ') })),
+      h('button', { type: 'button', class: 'btn small', onclick: () => { S.sort.view = 'old'; setTab('sort'); } }, t('oldSee'))) : null,
+    d.hint ? h('div', { class: 'hint-line' }, h('span', {}, t('hintShort', { clue: clueText(d.hint.kind, d.hint.value), dest: quote(shortDir(d.hint.dest)) })), hintButtons(d.hint, true)) : null,
+    d.files.map((f) => sortRow(f, d))));
 }
 
 // ---------- fila Variabile ----------
@@ -4037,7 +4214,7 @@ function render() {
     ? SCROLLERS.map((sel) => { const el = document.querySelector(sel); return [sel, el ? el.scrollTop : 0]; })
     : [];
   lastView = view;
-  const tabs = [['home', 'tabHome'], ['sort', 'tabSort'], ['rules', 'tabRules'], ['journal', 'tabJournal'], ['search', 'tabSearch'], ['dups', 'tabDups'], ['vars', 'tabVars'], ['settings', 'tabSettings']];
+  const tabs = [['home', 'tabHome'], ['rules', 'tabRules'], ['sort', 'tabSort'], ['journal', 'tabJournal'], ['search', 'tabSearch'], ['dups', 'tabDups'], ['vars', 'tabVars'], ['settings', 'tabSettings']];
   const content = S.tab === 'home' ? renderHomeTab() : S.tab === 'sort' ? renderSortTab() : S.tab === 'rules' ? renderRulesTab() : S.tab === 'journal' ? renderJournalTab()
     : S.tab === 'search' ? renderSearchTab() : S.tab === 'dups' ? renderDupsTab() : S.tab === 'vars' ? renderVarsTab() : renderSettingsTab();
   fill(document.getElementById('app'),
@@ -4109,7 +4286,7 @@ async function init() {
   setInterval(() => {
     if (document.hidden) return;
     if (S.tab === 'journal') { loadJournal(); loadPending(); }
-    if (S.tab === 'home') { loadHome(); loadPending(); if (Date.now() - homeSortAt > 60000) loadSort('home'); }
+    if (S.tab === 'home') { loadHome(); loadPending(); if (Date.now() - homeSortAt > 180000) loadSort('home'); }
     if (S.tab === 'search' && S.search && S.search.data && !S.search.loading && S.search.stamp !== daemonStamp()) runSearch();
   }, 4000);
   loadPending();

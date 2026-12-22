@@ -1653,11 +1653,11 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             sort::unsorted,
-            sort::sort_file,
-            sort::ignore_file,
+            sort::sort_files,
+            sort::ignore_files,
             sort::dismiss_hint,
             sort::forget_learning,
-            sort::set_sort_folders,
+            sort::set_smart_folders,
             sort::trash_old_versions,
             test_variable,
             file_text,

@@ -1,4 +1,4 @@
-//! Learns where the user puts files. Every file sorted by hand on the "To sort" page becomes a
+//! Learns where the user puts files. Every file sorted by hand on the "Smart sort" page becomes a
 //! sample: a few features of the file (extension, words in its name, the site it was downloaded
 //! from, words in its text, a size class) and the folder it went to. A small naive Bayes model
 //! built from the samples suggests folders for the files still waiting, with the reason in

@@ -29,7 +29,7 @@ Pick the folders to watch, say which files you mean (*if*) and what should happe
 - ↩️ **Undo**: every operation goes through a write-ahead journal and can be restored, even after a crash or from the Recycle Bin.
 - 🧬 **Duplicates**: finds identical files (same folder or across folders), keeps the oldest copy, compares byte by byte before anything is removed. A fingerprint catalog keeps rescans of large folders fast.
 - 🛡️ **Safe by design**: files still downloading or open in another program are left alone; found files are never opened with other programs or executed; Windows-reserved names are fixed before a move.
-- 🧭 **To sort**: files no rule took get suggested folders, learned on your computer from where you put similar files (same site, name, type); consistent choices become a proposed rule; older versions of the same installer (rufus-3.14 next to rufus-3.17) go to the Recycle Bin with one click.
+- 🧭 **Smart sort**: files your rules did not take get suggested folders, from your rules and from where you put similar files (learned on your computer: same site, name, type); consistent choices become a proposed rule; older versions of the same installer (rufus-3.14 next to rufus-3.17) go to the Recycle Bin with one click.
 - 🔍 **Search**: find any file in your watched folders by name, extension, size or date, instantly after the first listing.
 - 🏠 **Home page**: status, things that need attention, pending confirmations, recent actions and a 7-day chart. Pause from the tray icon for an hour or until you resume; its **Recent files** menu takes you to the last files moved.
 - ⬆️ **Updates**: if you agree, FilePilot checks GitHub once a day and installs a new version with one click, only after checking its SHA-256 and its signature.

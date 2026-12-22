@@ -172,15 +172,24 @@ If a variable finds nothing and has no fallback value, the actions that use it d
 
 Example: invoices filed by supplier and month. *Supplier* is a word-from-a-list variable (`Enel`, `Digi`, `E.ON`, default `Other`) and *Due* a date variable with format `YYYY-MM` and `Due date:` written right before it; the rule's condition is *Variable Due finds a value* and its action *Move to* `D:\Invoices\{var:Supplier}\{var:Due}`.
 
-## To sort
+## Smart sort
 
-The **To sort** page lists the files no rule took from your sorting folders (**Downloads** until you choose others with **Folders…**; only the files directly in them, a minute after they last changed). For each file FilePilot suggests up to three folders, learned from the files you sorted here before, and says why: *6 of 6 files from enel.ro went here*. A click on a suggestion moves the file; **Other folder…** offers the folders learned so far or a folder picker; **×** leaves the file where it is (it shows again only if it changes). Nothing moves without your click.
+The **Smart sort** page shows the files that wait in your folders and that no active rule takes, a minute after they last changed.
 
-Every move is in the journal (as *To sort (manual)*) and can be restored; a restored move is forgotten by the suggestions. What a file is judged by: its extension, the words in its name, the site it was downloaded from (see **Downloaded from** above), the first words of its text and its size class. The site counts most. A file that looks like everything you sorted rather than like one folder gets no suggestion. Everything is computed on your computer, in `learn.json`; nothing is sent anywhere. **Forget what it learned** starts over.
+**Folders** (left). The folders your active rules watch and Downloads show here on their own, each with the rules that watch it; **Add folder** adds others. Click a folder to see only its files. Each folder has its own switch and its own **subfolders too** setting (off at first). With subfolders on, some are skipped: those where FilePilot already put files, unpacked programs (a `.dll` inside), projects (`.git`) and hidden folders. A folder starts switched off when your rules put files in it (what is there is sorted already) or when it is only watched for copies, such as a backup.
 
-When your choices agree, for example the last 6 files from enel.ro all went to `Facturi\Enel` (at least 4 files, and 9 of 10 with that clue going to the same folder), FilePilot proposes a rule: **Create the rule** opens it in the editor (not saved yet: check the preview, turn on simulation if you like, then save), **No, thanks** never proposes it again. The Home page shows the first three files to sort and the proposed rule.
+**Files** (right) are gathered under the folder they should go to, with the reason:
 
-**Old versions**: installers that differ only in their version, in the same folder (`rufus-3.14.exe`, `rufus-3.6.exe` next to `rufus-3.17.exe`; `7z1900-x64.exe` next to `7z2501-x64.exe`), are listed with the version kept and the size the old ones take. The numbers that change between the names are the version, compared as numbers (3.10 is newer than 3.6); architecture words (`x64`, `x86`, `arm64`, `win32`…) are part of the name, so a 32-bit and a 64-bit installer are two programs. Only installers and disk images count (`exe`, `msi`, `msix`, `appx`, `apk`, `iso`). A program whose name has no version (`ChromeSetup.exe`, or `OOSU10.exe` whose number never changes) is downloaded again as `ChromeSetup (1).exe`, `ChromeSetup (2).exe`: the newest file by date is kept and the earlier downloads are listed (as *identical copy* when the content is the same). A name many programs use (`setup.exe`, `installer.exe`) counts only when the files came from the same site. **Move to Recycle Bin** (per program, or all at once) never touches the newest version and is journaled, so each file can be restored; **Keep them** stops proposing them until they change.
+- **from your rules**: a rule that is off or in simulation still knows where the file belongs, so its folder is suggested (*what the rule “Video” would do*);
+- **from your choices**: learned from the files you sorted here before (*6 of 6 files from enel.ro went here*). One similar file is only a hint; from two on, and with enough confidence, the file joins the group.
+
+**Move all** moves a whole group, **Move** one file; **Other folder…** offers the folders used here and those of your rules, or a folder picker. Tick files to move them together. The ones FilePilot is not sure about wait under **Choose the folder yourself**. **×** leaves a file where it is (it shows again only if it changes), and the **⋯** menu can make a rule for files like that one. Files an active rule will take are not listed, only counted at the top; a file you restored after a rule moved it waits here again. Nothing moves without your click, and the message after a move has **Undo**.
+
+Every move is in the journal (as *Smart sort*) and can be restored; a restored move is forgotten by the suggestions. What a file is judged by: its extension, the words in its name, the site it was downloaded from (see **Downloaded from** above), the first words of its text and its size class. The site counts most. A file that looks like everything you sorted rather than like one folder gets no suggestion. Everything is computed on your computer, in `learn.json`; nothing is sent anywhere. **Forget what it learned** starts over.
+
+When your choices agree, for example the last 6 files from enel.ro all went to `Facturi\Enel` (at least 4 files, and 9 of 10 with that clue going to the same folder), FilePilot proposes a rule. If one of your rules already moves files to that folder, **Add to the rule** adds the clue to it; otherwise **Create the rule** makes a new one. Either way the rule opens in the editor, not saved yet: check the preview, then save. **No, thanks** never proposes it again. The Home page shows the first three waiting files, the old versions and the proposed rule.
+
+**Old versions** (second tab): installers that differ only in their version, in the same folder (`rufus-3.14.exe`, `rufus-3.6.exe` next to `rufus-3.17.exe`; `7z1900-x64.exe` next to `7z2501-x64.exe`), are listed with the version kept and the size the old ones take. The numbers that change between the names are the version, compared as numbers (3.10 is newer than 3.6); architecture words (`x64`, `x86`, `arm64`, `win32`…) are part of the name, so a 32-bit and a 64-bit installer are two programs. Only installers and disk images count (`exe`, `msi`, `msix`, `appx`, `apk`, `iso`). A program whose name has no version (`ChromeSetup.exe`, or `OOSU10.exe` whose number never changes) is downloaded again as `ChromeSetup (1).exe`, `ChromeSetup (2).exe`: the newest file by date is kept and the earlier downloads are listed (as *identical copy* when the content is the same). A name many programs use (`setup.exe`, `installer.exe`) counts only when the files came from the same site. **Move to Recycle Bin** (per program, or all at once) never touches the newest version and is journaled, so each file can be restored; **Keep them** stops proposing them until they change.
 
 ## Search
 
@@ -288,7 +297,7 @@ All in `%APPDATA%\FilePilot` (override with the `FILEPILOT_DATA` environment var
 | `organizator.db` | SQLite in WAL mode: journal, processed-file state, pending confirmations, fingerprint catalog and content results (the name dates from before the rename) |
 | `settings.json` | preferences shared by the window and the daemon |
 | `update.json` | what the last check for updates found |
-| `learn.json` | what the **To sort** page learned: the files you sorted there (features and folder), proposed rules you turned down, files you left in place |
+| `learn.json` | what the **Smart sort** page learned: the files you sorted there (features and folder), proposed rules you turned down, files you left in place |
 | `daemon-status.json` | daemon status for the window and the tray: rules, unavailable folders, pause, today's counts, last error, scan progress |
 | `daemon.lock` | ensures a single daemon |
 | `pause` | the Unix time until which nothing is processed; `0` means until resumed; absent means active |
@@ -330,12 +339,12 @@ Configuration: `crates/app/tauri.bundle.json` (merged over `tauri.conf.json` onl
 | `org-journal` | write-ahead journal, crash recovery, restore | — |
 | `org-actions` | action executor | — |
 | `org-content` | text extraction: UTF-8/UTF-16/Windows-1250, DOCX, XLSX, ODT, PDF (DEFLATE, ZIP, objects, ToUnicode fonts) | — |
-| `org-engine` | scanning, stable-file detection, state, retries, duplicates, older versions of installers | — |
+| `org-engine` | scanning, stable-file detection, state, retries, duplicates, older versions of installers, what the rules say about waiting files | — |
 | `org-portable` | `.orgrules` import/export, permanent ids | — |
 | `org-paths` | data folder, instance lock | — |
 | `org-store` | SQLite storage (schema 5, migrated automatically) | rusqlite |
 | `org-sysfs` | the real Recycle Bin | trash |
-| `org-learn` | the **To sort** suggestions: file features, a small naive Bayes model, proposed rules | — |
+| `org-learn` | the **Smart sort** suggestions: file features, a small naive Bayes model, proposed rules | — |
 | `org-update` | updates from GitHub releases: the latest version, download, SHA-256 and signature checks | minisign-verify |
 | `org-daemon` | `filepilot.exe`: background process, tray icon | notify, chrono, tray-icon, windows-sys |
 | `org-app` | `filepilot-ui.exe`: the window (plain HTML/CSS/JS in `crates/app/ui`) | tauri 2 and plugins |

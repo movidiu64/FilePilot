@@ -6,9 +6,12 @@ a new major version may need you to review your rules, minor versions add featur
 ## [Unreleased]
 
 ### Added
-- **To sort** page: the files in Downloads (or the folders you choose) that no rule took, with up to three suggested folders each and the reason ("6 of 6 files from enel.ro went here"). The suggestions are learned on your computer from the files you sort there; a click moves the file (journaled, restorable), nothing moves on its own. When your choices agree, FilePilot proposes a rule. The Home page shows the first three files.
-- **Old versions** on the To sort page: installers that differ only in their version (`rufus-3.14.exe` next to `rufus-3.17.exe`, `7z1900-x64.exe` next to `7z2501-x64.exe`) are listed with the space they take; one click sends them to the Recycle Bin, keeping the newest. Repeated downloads of the same name (`ChromeSetup (1).exe`, `ChromeSetup (2).exe`) keep the newest by date. Architectures (`x64`, `x86`, `arm64`) are not versions; only installers and disk images count.
+- **Smart sort** page: the files waiting in the folders your rules watch, in Downloads and in the folders you add, that no active rule takes. They are gathered under the folder they should go to, with the reason: a rule that is off or simulating, or your earlier choices ("6 of 6 files from enel.ro went here", learned on your computer). Move a group, one file or the ticked ones; every move is journaled and can be undone from the message; nothing moves on its own. Each folder has its own switch and **subfolders too** setting. When your choices agree, FilePilot proposes a rule, or adds the clue to the rule that already uses that folder. The Home page shows the first three files.
+- **Old versions** on the Smart sort page: installers that differ only in their version (`rufus-3.14.exe` next to `rufus-3.17.exe`, `7z1900-x64.exe` next to `7z2501-x64.exe`) are listed with the space they take; one click sends them to the Recycle Bin, keeping the newest. Repeated downloads of the same name (`ChromeSetup (1).exe`, `ChromeSetup (2).exe`) keep the newest by date. Architectures (`x64`, `x86`, `arm64`) are not versions; only installers and disk images count.
 - **Downloaded from** condition: the address a file was downloaded from and the page it came from, as Windows records them (`contains enel.ro`).
+
+### Fixed
+- Blue buttons (Save, Create the rule, confirmations) turned white under the mouse, with white text on them.
 
 ## [1.4.0] - 2026-11-22
 

@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 mod dups;
 pub mod search;
+pub mod smart;
 pub mod versions;
 pub use dups::{DirCache, DupFile, DupGroup, GroupStep, PrintRow, Prints, VerdictRow};
 
