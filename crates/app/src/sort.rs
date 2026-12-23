@@ -285,9 +285,14 @@ pub async fn unsorted(
     let mut waiting: Vec<Waiting> = found
         .files
         .into_iter()
-        .filter(|f| f.modified <= now - QUIET_SECS && !mem.is_ignored(&f.path.to_string_lossy(), f.size, f.modified))
+        .filter(|f| f.modified <= now - QUIET_SECS)
         .map(|f| Waiting { source: watched[f.source].0, ..f })
         .collect();
+    // Old versions are looked for among all the files: one a rule will take, or one the user
+    // left here, may still be the newest or an old one.
+    let left_here = |f: &Waiting| mem.is_ignored(&f.path.to_string_lossy(), f.size, f.modified);
+    let versions = version_groups(&fs, &waiting, &left_here, !brief);
+    waiting.retain(|f| !left_here(f));
     waiting.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path)));
 
     // 2. What the rules say about them.
@@ -332,7 +337,6 @@ pub async fn unsorted(
         counts[f.source] += 1;
     }
     let total = waiting.len();
-    let versions = version_groups(&fs, &waiting, !brief);
     waiting.truncate(limit.unwrap_or(MAX_FILES).min(MAX_FILES));
 
     // 3. Where they could go.
@@ -439,8 +443,8 @@ pub async fn unsorted(
 }
 
 /// Older versions of the same installer among the waiting files (all of them, not only the
-/// listed ones). `compare`: tell identical copies apart by reading them.
-fn version_groups(fs: &SysFs, found: &[Waiting], compare: bool) -> Value {
+/// listed ones). `left_here`: files the user chose to keep. `compare`: tell identical copies apart by reading them.
+fn version_groups(fs: &SysFs, found: &[Waiting], left_here: &dyn Fn(&Waiting) -> bool, compare: bool) -> Value {
     let listed: Vec<Listed> = found
         .iter()
         .filter(|f| {
@@ -472,7 +476,12 @@ fn version_groups(fs: &SysFs, found: &[Waiting], compare: bool) -> Value {
         let same = |c: &Versioned| {
             compare && c.size == g.keep.size && c.size <= MAX_COMPARE && fs.same_content(&g.keep.path, &c.path).unwrap_or(false)
         };
-        let remove: Vec<Value> = g.copies.iter().map(|c| file(c, same(c))).chain(g.old.iter().map(|o| file(o, false))).collect();
+        let stays = |v: &&Versioned| !found.iter().any(|f| f.path == v.path && left_here(f));
+        let copies = g.copies.iter().filter(stays).map(|c| file(c, same(c)));
+        let remove: Vec<Value> = copies.chain(g.old.iter().filter(stays).map(|o| file(o, false))).collect();
+        if remove.is_empty() {
+            continue;
+        }
         let folder = found.iter().find(|f| f.path == g.keep.path).map_or(0, |f| f.source);
         out.push(obj(vec![
             ("name", s(&g.name)),

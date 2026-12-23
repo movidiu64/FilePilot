@@ -3450,7 +3450,7 @@ function fillSort() {
   const inFolder = (x) => at < 0 || x.folder === at;
   const files = data.files.filter(inFolder), versions = data.versions.filter(inFolder);
   const total = at < 0 ? data.total : data.folders[at].count;
-  const view = versions.length || S.sort.view !== 'old' ? S.sort.view : 'files';
+  const view = S.sort.view;
   const tab = (k, label, n, extra) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view === k), class: view === k ? 'on' : '', onclick: () => { S.sort.view = k; fillSort(); } },
     label, h('span', { class: 'cnt' }, fmtN(n)), extra ? h('span', { class: 'muted' }, extra) : null);
   const handled = data.handled.reduce((a, x) => a + x.count, 0);
@@ -3458,13 +3458,14 @@ function fillSort() {
   fill(box,
     h('div', { class: 'row wrap smart-bar' },
       h('div', { class: 'seg smart-tabs', role: 'tablist' }, tab('files', t('smartTabFiles'), total),
-        versions.length ? tab('old', t('smartTabOld'), oldCount(versions), fmtBytes(oldBytes(versions))) : null),
+        tab('old', t('smartTabOld'), oldCount(versions), versions.length ? fmtBytes(oldBytes(versions)) : null)),
       handled ? h('span', { class: 'muted small handled' }, t('smartHandled', { files: nFiles(handled), rules: data.handled.map((x) => `${x.rule} (${x.count})`).join(', ') }),
         h('button', { type: 'button', class: 'btn small link-btn', onclick: () => setTab('rules') }, t('smartSeeRules'))) : null,
       h('span', { class: 'grow' }),
       h('button', { type: 'button', class: 'btn small', disabled: loading, onclick: () => loadSort('page') }, icon('refresh'), t('searchRefresh'))),
     data.capped ? h('p', { class: 'warn' }, t('smartCapped')) : null,
-    view === 'old' ? oldVersionsCard(versions) : [
+    view === 'old' ? (versions.length ? oldVersionsCard(versions) : h('section', { class: 'card empty-card' },
+      h('strong', {}, t('oldNone')), h('p', { class: 'muted' }, t('oldNoneHelp')))) : [
       data.hint ? hintCard(data.hint) : null,
       !data.learned && files.length ? smartIntro() : null,
       files.length ? smartFiles(data, files) : h('section', { class: 'card empty-card' },
@@ -3485,7 +3486,7 @@ function fillHomeSort() {
   const box = document.getElementById('home-sort');
   if (!box) return;
   const d = S.homeSort;
-  if (!d || !d.files.length) { fill(box); return; }
+  if (!d || !(d.files.length || d.versions.length)) { fill(box); return; }
   fill(box, h('section', { class: 'card' },
     h('div', { class: 'ch' }, h('span', {}, t('sortHomeTitle', { files: nFiles(d.total) })),
       h('button', { type: 'button', class: 'btn small', onclick: () => { S.sort.view = 'files'; setTab('sort'); } }, t('sortSeeAll'))),
